@@ -1,0 +1,750 @@
+Hier ist die **zusammengeführte Core-Process-Checkliste** aus dem aktuellen Code-Stand: **wer muss wen referenzieren**, **welche Daten/Infos kommen woher**, und **welche Interdependenzen sind relevant**.
+
+---
+
+## a) Dateien, auf die `core_process` verweisen muss
+
+1. **CLAP Process Entry / Call-Site**
+
+* `plugin_instance.cpp` ruft **`process_block(*s, pr)`** auf und erwartet `GenMachineState` + `clap_process_t*`.
+  ➡️ Core muss also mindestens bereitstellen:
+* `GenMachineState` (Definition in `core_process.h`)
+* `clap_process_status process_block(GenMachineState&, const clap_process_t*)`
+
+2. **Runtime-SoT Container (Freeze/Latch/Scheduler/Notes/RNG/Reset/pending)**
+
+* `state/plugin_state.h` definiert `PluginRuntimeState` (ParamRuntimeState, NoteSoTState, SchedulerState, LatchState, FreezeState, ResetState, RNGState).
+  ➡️ Core muss diese Strukturen **lesen/schreiben** (SoT-Manipulation, Scheduling, Freeze/Latch, Commit/pending).
+
+3. **Parameter IDs / Meta**
+
+* `params/params.h` liefert `GMParamId` und `GM_PARAM_COUNT`.
+  ➡️ Core braucht das für:
+* Mode-Auswahl (Seq/Step)
+* Parameter-Interpretation (z.B. Tempo/Steps/Gate etc. – je nach Param-Semantik)
+
+4. **Engine Interface + Request-Typen**
+
+* `engines/engine_base.h` definiert `EngineBase`, `EngineTimingInfo`, `NoteContext`, `EngineNoteOnRequest`.
+  ➡️ Core muss:
+* `NoteContext` korrekt füllen (inkl. chord_keys Contract)
+* `EngineTimingInfo` bereitstellen
+* Requests in SoT/Host-Events umsetzen
+
+5. **Engine Auswahl (Routing)**
+
+* `engines/engine_registry.cpp` / `engine_regristry.h` (Header-Name ist aktuell falsch geschrieben) liefert `EngineRegistry::active_engine_for_modes(seqModeValue, stepModeValue)`.
+  ➡️ Core muss:
+* `seqModeValue` und `stepModeValue` aus Paramwerten bestimmen
+* Engine pointer holen (nullptr == THRU)
+
+---
+
+## b) Welche Infos liefern welche Dateien, die `core_process` berücksichtigen muss
+
+### 1) Parameter Flow / Host → Plugin → (Core)
+
+* `params.cpp` verarbeitet Host-Param-Events über `params_flush()` und setzt Werte via `params_set_value()`.
+* `params_set_value()` schreibt **direkt in `PluginInstance::param_values[]`** (mit Clamp/Round für stepped params). 
+  ➡️ Core muss berücksichtigen:
+* **`param_values[]` ist die “Host-sichtbare Wahrheit”** (aktuell)
+* Änderungen kommen *asynchron* über `params_flush` (Block-gebunden)
+* Core muss daraus ggf. `rt.params.pending_*` bilden/committen (laut Briefing-Logik “Commit Boundary”).
+
+### 2) Runtime-SoT Datenmodell (was Core steuern soll)
+
+* `PluginRuntimeState` enthält alle Substates, die Core als “operational truth” braucht:
+
+  * `params.p_values`, `params.pending_values`, `params.pending_valid`, `freeze_params_active`
+  * `notes.held/latched/active_out`
+  * `scheduler.offs[]/offs_count`
+  * `latch.pressed[]`
+  * `freeze.freeze_active/locked_notes/frozen_out`
+  * `reset.mode/reset.request_pending`
+  * `rng.rng_state`
+    ➡️ Core muss berücksichtigen:
+* Note-Offs/Scheduling sollen **aus SoT/Scheduler** kommen (Briefing SoT-Regeln)
+* Freeze/Latch/Reset/RNG sind als Datenstruktur bereits vorhanden → Core ist der Ort, der sie **wirksam macht**.
+
+### 3) Persistence beeinflusst Core-Startzustand
+
+* `state.cpp` speichert **sowohl** `PluginInstance::param_values` **als auch** große Teile von `PluginInstance::rt` (Extras “GMEX v1”).
+* `state_load()` ist aktuell **Stub** (keine echte Restore-Logik).
+  ➡️ Core muss berücksichtigen:
+* Startzustand kann *derzeit* nicht zuverlässig aus State geladen werden (bis `state_load` implementiert ist).
+* Gleichzeitig existiert bereits ein Persistenzformat, das `rt` einschließt → Core darf nicht so tun, als gäbe es `rt` nicht.
+
+### 4) Routing-Definition (Seq primär, Step override)
+
+* Briefing beschreibt: **SeqMode primär**, **StepMode override**.
+* EngineRegistry implementiert genau dieses Override: Step 1..5 gewinnt, sonst Seq.
+  ➡️ Core muss berücksichtigen:
+* EngineRegistry ist der Gatekeeper, Core ist der Konsument.
+* `SeqmodeValue==0||16 → THRU`, `StepmodeValue==0||6 → THRU` sind in Registry codiert.
+
+### 5) Engine Contracts (nur Note-On Requests)
+
+* Engines liefern `EngineNoteOnRequest` inkl. `gate_ratio`, `note_id` etc., aber **keine Offs, kein State-Write** (Briefing).
+  ➡️ Core muss berücksichtigen:
+* Offs müssen aus SoT/Scheduler entstehen (nicht aus Engines)
+* Gate_ratio muss in Sample-Zeit → Off-Scheduling übersetzt werden
+
+---
+
+## c) Sonstige Hinweise / Interdependenzen (die euch beim Core-Design sonst später “beißen”)
+
+1. **Header-Name EngineRegistry ist inkonsistent**
+
+* Datei heißt `engine_regristry.h`, inkludiert wird `engine_registry.h`.
+  ➡️ Core/Build muss das fixen, sonst hängt alles, was Registry nutzt.
+
+2. **Doppelte Parameter-Wahrheit existiert schon (param_values vs rt.params.p_values)**
+
+* `param_values[]` wird von Params-API bedient.
+* `rt.params.*` existiert als Runtime-Container und wird bereits persistiert.
+  ➡️ Core muss eine klare Richtung definieren (z.B. “param_values → pending → commit → p_values”), sonst laufen zwei Welten auseinander.
+
+3. **Core ist der einzige Ort, der SoT-Regeln tatsächlich erzwingen kann**
+
+* Briefing: `core_process.*` macht Routing, Commit Boundary, Freeze/Latch, SoT-Manipulation, “keine Early Returns”.
+  ➡️ Konsequenz: Alles, was “musikalische Wahrheit” ist (Notes, Latch, Freeze, Scheduler), muss im Core zusammenlaufen.
+
+4. **EngineReset ist extern – EngineBase hat keinen Reset**
+
+* EngineBase ist bewusst ohne Lifecycle/Reset; Engines halten aber internen Zustand (z.B. step_index in seq engines).
+  ➡️ Core muss entscheiden, **wann** und **wie** dieser Zustand deterministisch “neu” beginnt (z.B. ResetState / Mode-Wechsel / Transport).
+
+
+
+
+
+## Core-Process Dependency Matrix (Symbol → Quelle → Ziel → Datenrichtung)
+
+> **Scope:** aktueller Code-Stand aus `datei_export.txt` , plus System-Leitbild aus `Briefing.txt` .
+
+### 1) **Core API / Entry Points**
+
+| Core-Symbol / Responsibility                                                 | Quelle (wer ruft/benötigt)                                | Ziel/Definition (wo muss es existieren) | Datenrichtung    | Notes / Constraints                                                                                    |
+| ---------------------------------------------------------------------------- | --------------------------------------------------------- | --------------------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------ |
+| `GenMachineState`                                                            | `PluginInstance` hält `GenMachineState state;`            | `core_process.h`                        | Host→Plugin→Core | Muss so definiert sein, dass `st(p)` einen stabilen Pointer liefern kann.                              |
+| `clap_process_status process_block(GenMachineState&, const clap_process_t*)` | `plugin_instance.cpp` ruft `process_block(*s, pr)`        | `core_process.h/.cpp`                   | Host→Core        | Das ist der harte Call-Site: ohne diese Signatur baut es nicht.                                        |
+| „keine Early Returns“ (Core Prozessfluss)                                    | Briefing fordert: `core_process.*` „keine Early Returns“  | `core_process.cpp`                      | intern           | Bedeutet: Core muss den Blockpfad deterministisch komplett durchlaufen (auch bei THRU, Freeze, etc.).  |
+
+---
+
+### 2) **Parameter-Wahrheit, Pending/Commit, Freeze=PARAMS**
+
+| Core-Symbol / Responsibility                                 | Quelle                                                                                 | Ziel/Definition                                 | Datenrichtung    | Notes / Constraints                                                                           |
+| ------------------------------------------------------------ | -------------------------------------------------------------------------------------- | ----------------------------------------------- | ---------------- | --------------------------------------------------------------------------------------------- |
+| Host-Parameterpuffer `double param_values[GM_PARAM_COUNT]`   | `PluginInstance::param_values`                                                         | Core liest daraus (direkt oder via Helper)      | Host→Plugin→Core | Dieser Puffer wird im Plugin geführt und ist „Host-sichtbar“.                                 |
+| `gm_params_write_defaults(...)` (Initial Defaults)           | `gm_create_plugin()` ruft `gm_params_write_defaults(i->param_values, GM_PARAM_COUNT)`  | `params.*`                                      | Params→Plugin    | Core muss davon ausgehen, dass param_values initialisiert sind, bevor process_block läuft.    |
+| Pending/Commit Modell: `p_*`, `pending_*`, `pending_valid_*` | Briefing: GM-COM-002..005                                                              | `PluginRuntimeState` (rt.params.*) + Core-Logik | Core intern      | Core muss Parameter-Events (aus Host-Puffer) in pending überführen und am Commit aktivieren.  |
+| Freeze=PARAMS: Parameteränderungen inkl. pending ignorieren  | Briefing GM-COM-004                                                                    | Core-Entscheidungspfad                          | Core intern      | Gate: wenn Freeze=PARAMS aktiv → pending/commit blockieren.                                   |
+
+---
+
+### 3) **Routing: SeqMode primär, StepMode Override**
+
+| Core-Symbol / Responsibility                                           | Quelle                                                      | Ziel/Definition                       | Datenrichtung         | Notes / Constraints                                                                          |
+| ---------------------------------------------------------------------- | ----------------------------------------------------------- | ------------------------------------- | --------------------- | -------------------------------------------------------------------------------------------- |
+| Seq/Step Mode Werte                                                    | param_values[GM_001], param_values[GM_002] (Index-basiert)  | Core interpretiert → `EngineRegistry` | Core→Engines          | Briefing: Seq primär, Step override.                                                         |
+| `EngineRegistry::active_engine_for_modes(seqModeValue, stepModeValue)` | `engine_registry.*`                                         | Core ruft Registry                    | Core→Registry→Engine* | Registry gibt `nullptr` für THRU.                                                            |
+| THRU Semantik (Engine == nullptr)                                      | `EngineRegistry` + Briefing Routingregeln                   | Core                                  | Core intern           | Core muss THRU ohne Engine-Requests behandeln (aber SoT/Offs/Freeze etc. bleiben relevant).  |
+
+---
+
+### 4) **Engine Interface / Step Loop / Requests → SoT**
+
+| Core-Symbol / Responsibility                       | Quelle                                                    | Ziel/Definition                      | Datenrichtung | Notes / Constraints                                                                       |
+| -------------------------------------------------- | --------------------------------------------------------- | ------------------------------------ | ------------- | ----------------------------------------------------------------------------------------- |
+| `EngineBase` Interface                             | `engine_base.h`                                           | Engines implementieren; Core nutzt   | Core→Engine   | Aktueller Code „LOCKED“ ohne Lifecycle/Reset/Clock.                                       |
+| `EngineTimingInfo`                                 | `engine_base.h`                                           | Core füllt & übergibt                | Core→Engine   | Muss aus Host-Transport/Timing abgeleitet werden (Briefing: Host ist Timing authority).   |
+| `NoteContext` + chord_keys Contract                | `engine_base.h`                                           | Core füllt & übergibt                | Core→Engine   | Contract: nullptr ↔ count==0. Core muss chordify/held-notes so liefern, dass das stimmt.  |
+| `EngineNoteOnRequest[]` (reqs, req_count, req_cap) | `engine_base.h`                                           | Core allokiert Buffer pro Block/Step | Core intern   | Engines erzeugen nur Note-On Requests + gate_ratio (keine Offs).                          |
+| `EngineBase::process_step(...)`                    | `engine_base.h`, Engines `seq_engine_*`, `step_engine_*`  | Core ruft pro Step                   | Core→Engine   | Engine-internes `step_index` existiert überall (Reset erfolgt extern).                    |
+
+---
+
+### 5) **SoT / Note-Off / Scheduler / Freeze / Latch / Reset**
+
+| Core-Symbol / Responsibility                                           | Quelle                                               | Ziel/Definition                       | Datenrichtung | Notes / Constraints                                                                                 |
+| ---------------------------------------------------------------------- | ---------------------------------------------------- | ------------------------------------- | ------------- | --------------------------------------------------------------------------------------------------- |
+| Note Single Source of Truth (SoT): aktive/latched/out + Off Scheduling | Briefing GM-NOTE-001/002                             | `PluginRuntimeState` Substates + Core | Core intern   | Engines dürfen keine Offs senden; Offs entstehen ausschließlich in SoT/Scheduler.                   |
+| Latch Verhalten                                                        | Briefing + `PluginRuntimeState` LatchState existiert | Core                                  | Core intern   | Core muss NoteInput → Latch/Frozen/SoT Regeln anwenden, ohne Input zu quantisieren.                 |
+| Freeze (NOTES/LOCK/PARAMS)                                             | Briefing GM-004 + Commit-Regeln                      | Core                                  | Core intern   | Freeze beeinflusst Parameter, Note-State, Output (je nach Mode).                                    |
+| Reset (INI/SOFT)                                                       | Briefing GM_003_Reset + State/Reset-Logik            | Core                                  | Core intern   | Reset betrifft Playhead/Phase/Seeds/SoT (Briefing) – Engines selbst haben aktuell keinen Reset API. |
+
+---
+
+### 6) **State Save/Load (Persistenz) → Core-Startzustand**
+
+| Core-Symbol / Responsibility                              | Quelle                                                          | Ziel/Definition            | Datenrichtung     | Notes / Constraints                                                                                                           |
+| --------------------------------------------------------- | --------------------------------------------------------------- | -------------------------- | ----------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Save/Load muss `p_*` und `pending_*` inkl. Flags sichern  | Briefing GM-COM-005                                             | `state.*` + Core Erwartung | State→Core        | Core muss so schreiben/lesen, dass SaveAs reproduzierbar ist.                                                                 |
+| `state_load()` (aktuell im Code problematisch/inkomplett) | `state.cpp` im Export (Stub/Issues wurden zuvor identifiziert)  | `state.*`                  | State→Plugin→Core | Core sollte nicht voraussetzen, dass Load bereits zuverlässig alle Runtime-Felder setzt, solange state_load nicht final ist.  |
+
+---
+
+## Kompakte Dependency-Direction Map (Header/Includes)
+
+* `plugin_instance.h` → **muss** `core_process.h` sehen (GenMachineState) 
+* `core_process.*` → braucht:
+
+  * `plugin_instance.h` **nicht zwingend** (sollte eher vermeiden), aber braucht Zugriff auf `PluginInstance`-Daten indirekt über `GenMachineState` Design (Briefing: plugin_instance nur Weiterleitung).
+  * `params.h` (GMParamId/Count) 
+  * `state/plugin_state.h` (PluginRuntimeState + Substates) 
+  * `engines/engine_base.h` + `engines/engine_registry.h` (Achtung: Name im Export ist `engine_regristry.h`) 
+
+
+
+
+
+
+## Core Header Plan (minimal, zyklusarm, status-quo-kompatibel)
+
+> Basis: Projektstruktur/Verantwortlichkeiten aus Briefing  + aktuelle Implementierungen/Includes aus Export .
+
+---
+
+# 1) `core_process.h` — **Minimal Surface Area**
+
+### Muss enthalten (weil direkt von `plugin_instance.h` gebraucht)
+
+* **Definition von `GenMachineState`** (weil `PluginInstance` ein `GenMachineState state;` member hat) 
+* **Deklaration von `process_block(...)`** (weil `plugin_instance.cpp` es direkt aufruft) 
+
+### `core_process.h` sollte **nicht** (oder nur sehr sparsam) inkludieren
+
+* Keine Engine-Header (`engine_base.h`, `engine_registry.h`) in der Header-Oberfläche, sofern `GenMachineState` sie nicht als *vollständige Typen* braucht.
+* Keine `params.cpp`-Abhängigkeit (Meta/Callbacks bleiben in params.*) 
+
+### Empfohlene Includes in `core_process.h` (nur was zwingend ist)
+
+* `#include <clap/clap.h>` (für `clap_process_t`, `clap_process_status`) 
+* `#include "state/plugin_state.h"` **nur wenn** `GenMachineState` `PluginRuntimeState` als Member enthält (wahrscheinlich, weil `PluginInstance` bereits `rt` separat enthält; je nach finalem GenMachineState-Layout) 
+
+> Wenn `GenMachineState` nur “Handles/Pointer” enthält: lieber **Forward Decls** statt Includes.
+
+### Forward Decls (wenn möglich)
+
+* `struct PluginRuntimeState;` (falls nur Pointer/Ref)
+* `struct EngineRegistry;` (falls nur Pointer/Ref)
+
+---
+
+# 2) `core_process.cpp` — **Hier kommt die echte Verdrahtung rein**
+
+### Muss inkludieren
+
+* `#include "core_process.h"` (klar)
+* `#include "params.h"` (GM IDs/Count & Param-Indizes) 
+* `#include "engines/engine_base.h"` (EngineTimingInfo/NoteContext/Request Typen) 
+* `#include "engines/engine_registry.h"` **Achtung**: Im Export heißt die Datei aktuell `engine_regristry.h` (Schreibfehler) 
+* `#include "state.h"` (State-Extension Hooks/Reset/Save/Load Bezug, je nachdem wie ihr es final koppelt) 
+
+### Core-interne Abhängigkeiten (wo die Logik herkommt)
+
+* Routing-Regeln: Seq primär, Step override
+* SoT-Regeln: Note-Offs ausschließlich SoT/Scheduler
+* Commit-Architektur: pending/p_ und Freeze=PARAMS
+
+---
+
+# 3) Include-Zyklen, die ihr aktiv vermeiden müsst (Status quo)
+
+### Zyklus-Kandidat #1
+
+* `params.cpp` inkludiert `plugin_instance.h` (steht als Kommentar/Arch-Hinweis drin) 
+  Wenn `core_process.h` wiederum `params.h` + `plugin_instance.h` ziehen würde → Zyklusgefahr.
+
+**Plan:** `core_process.h` soll **nicht** `plugin_instance.h` inkludieren.
+
+### Zyklus-Kandidat #2
+
+* `plugin_instance.h` inkludiert `core_process.h` 
+  Darum muss `core_process.h` so gebaut sein, dass es **ohne** `plugin_instance.h` auskommt.
+
+---
+
+# 4) Konkrete “Header Contents”-Aufteilung
+
+### `core_process.h` (Surface)
+
+Enthält:
+
+* `struct GenMachineState { ... }` (nur notwendige Felder)
+* `clap_process_status process_block(GenMachineState&, const clap_process_t*);`
+
+Keine Engine-/Registry-Logik. Keine params-Callbacks.
+
+### `core_process.cpp` (Implementation)
+
+Enthält:
+
+* Lesen von `param_values[]` / Commit in `rt.params.*`
+* Routing via `EngineRegistry`
+* Step loop: EngineTimingInfo + NoteContext füllen, Engine Requests sammeln
+* SoT: Note-On Requests → Scheduling (Note-Offs), Freeze/Latch/Reset anwenden
+
+(entsprechend Briefing “Core macht Routing/Commit/SoT/Freeze/Latch”) 
+
+---
+
+# 5) Wichtigster “Plan-Hinweis” (aus der Realität eures Exports)
+
+Da `plugin_instance.cpp` **bereits** `process_block(*s, pr)` verwendet , ist die **Header-Unterkante fix**:
+
+✅ `core_process.h` muss *mindestens* die Signatur + `GenMachineState` liefern, und zwar so, dass `plugin_instance.h` es inkludieren kann, ohne weitere Kaskaden.
+
+
+
+
+## `core_process.h`
+
+### MUST INCLUDE
+
+* `clap/clap.h` 
+  *(für `clap_process_t`, `clap_process_status` in der `process_block`-Signatur)*
+
+### SHOULD INCLUDE (nur wenn `GenMachineState` es als **vollständigen Member** enthält)
+
+* `state/plugin_state.h` 
+  *(nur falls `GenMachineState` einen `PluginRuntimeState` by-value enthält; ansonsten forward decl)*
+
+### MUST NOT INCLUDE
+
+* `plugin_instance.h` 
+  *(verhindert Include-Zyklus: `plugin_instance.h` inkludiert `core_process.h`)*
+* `params.h` 
+  *(nicht nötig für die Signatur, reduziert Kopplung)*
+* `engines/engine_base.h` 
+* `engines/engine_registry.h` / (aktuell: `engine_regristry.h`) 
+
+### FORWARD DECL CANDIDATES (statt Include)
+
+* `struct PluginRuntimeState;` 
+* `struct EngineRegistry;` 
+
+---
+
+## `core_process.cpp`
+
+### MUST INCLUDE
+
+* `core_process.h` 
+* `params.h` 
+* `engines/engine_base.h` 
+* `engines/engine_registry.h` **(Achtung: im Export heißt die Datei `engine_regristry.h`)** 
+* `state/plugin_state.h` 
+
+### MAY INCLUDE (nur wenn in core_process.cpp direkt benutzt)
+
+* `state.h` 
+* `<cstdint>`, `<cstring>`, `<cmath>`, `<algorithm>` (nur nach Bedarf)
+
+### MUST NOT INCLUDE
+
+* `params.cpp` (niemals) 
+
+---
+
+## `plugin_instance.h`
+
+### MUST INCLUDE (Status quo)
+
+* `clap/clap.h` 
+* `core_process.h` 
+* `params.h` 
+* `state.h` 
+* `state/plugin_state.h` 
+
+### MUST NOT INCLUDE
+
+* Engine-Header (`engines/*`) 
+  *(Briefing: plugin_instance = Weiterleitung, keine Businesslogik)* 
+
+---
+
+## `plugin_instance.cpp`
+
+### MUST INCLUDE
+
+* `plugin_instance.h` 
+* `<cstdlib>`, `<cstring>` 
+
+### MAY INCLUDE
+
+* nichts weiter nötig (Status quo)
+
+---
+
+## `params.cpp`
+
+### MUST INCLUDE (Status quo)
+
+* `params.h` 
+* `plugin_instance.h` *(ist aktuell explizit gekoppelt)* 
+
+### MUST NOT INCLUDE
+
+* `core_process.h` (sonst Zyklusrisiko über plugin_instance.h) 
+
+
+
+**Erweitern der Liste**
+
+Der Benutzer möchte eine erweiterte Liste zu Themen wie Quantisierung, Datenfluss, Parameteränderungen und mehr. Ich werde eine strukturierte Antwort in Abschnitten geben: Timing/Quantisierung, Datenfluss & Commit, Parameteränderungen, Interaktion mit der Parameterverarbeitung und Randfälle. Es soll prägnant, aber vollständig sein, ohne Code. Ich werde sicherstellen, dass alle relevanten Punkte abgedeckt sind, ohne unnötige Details hinzuzufügen.
+Du hast völlig recht:  
+so wie das da steht, ist es **Core‑Pflichtenliste v0.8** – gut, aber noch nicht „Sequencer‑gradig fertig“.
+
+Ich ziehe das jetzt einmal **komplett durch**:  
+**Quantisierung, Datenfluss, Parameterwechsel, Commit, Engine‑Calls, Edge‑Cases** – alles sauber, in Core‑Sprache, ohne Semantik‑Leak.
+
+---
+
+## 1. Zeit, Quantisierung, Clock
+
+**1.1 Host als Timing‑Authority**
+
+- **Input:** `hostBpm`, `hostTransportState`, `hostSampleTime`, `blockSize`, `sampleRate`.
+- **Core‑Pflicht:**
+  - **Beatdauer:**  
+    \[
+    beatDuration = \frac{60}{hostBpm}
+    \]
+  - **Samples pro Beat:**  
+    \[
+    samplesPerBeat = beatDuration \cdot sampleRate
+    \]
+
+---
+
+**1.2 Rate → Step‑Dauer**
+
+- **Input:** `GM_008 RateMode`, `RateFactor` (Div1..Div64T), `FreeL/FreeR`.
+- **Core‑Pflicht:**
+  - **Tempo‑sync Steps:**  
+    \[
+    stepDurationSamples = samplesPerBeat \cdot rateFactor
+    \]
+  - **FREE‑Modes:**  
+    - Core definiert `freeStepDurationSamples_L`, `freeStepDurationSamples_R`.
+    - param_processing kennt nur `rateMode = FreeL/FreeR`.
+
+---
+
+**1.3 Clock & Step‑Advance**
+
+- **State:** `clockPhaseSamples`, `stepIndex`.
+- **Core‑Pflicht:**
+  - Pro Block:
+    - `clockPhaseSamples += blockSize;`
+    - while `clockPhaseSamples >= stepDurationSamples`:
+      - `clockPhaseSamples -= stepDurationSamples;`
+      - `stepIndex++` (wrap nach Patternlänge, falls nötig).
+  - **Keine Early Returns:** Clock läuft deterministisch durch.
+
+---
+
+**1.4 Swing‑Quantisierung**
+
+- **Input:** `GM_009 Swing`, `stepIndex`, `isOffbeat`.
+- **Core‑Pflicht:**
+  - `isOffbeat(stepIndex)` definieren (z. B. ungerade Steps).
+  - Offbeat‑Steps zeitlich verschieben:
+    \[
+    t' = t + swing \cdot 0.5 \cdot stepDuration
+    \]
+  - Umsetzung in Samples/Host‑Events liegt beim Core.
+
+---
+
+## 2. Datenfluss & Commit‑Modell
+
+**2.1 Parameter‑Datenfluss**
+
+- **Host → Core:**  
+  - Host schreibt **normalized** Werte in `pending_params[]`.
+- **Core → Active:**  
+  - An definierten Commit‑Punkten:
+    - `active_params[i] = pending_params[i]`.
+- **Core → param_processing:**  
+  - Core ruft param_processing **nur mit `active_params`** auf.
+
+---
+
+**2.2 Commit‑Zeitpunkte**
+
+- **Core‑Pflicht:**
+  - Commit **nicht mitten im Step**:
+    - z. B. nur:
+      - am Blockanfang oder
+      - beim Step‑Boundary (`clockPhaseSamples` überschreitet Step‑Dauer).
+  - Freeze=PARAMS:
+    - Commit aussetzen, `pending` ignorieren.
+
+---
+
+**2.3 Parameterwechsel & Quantisierung**
+
+- **Core‑Pflicht:**
+  - **Live‑Spielbarkeit:**  
+    - Option: „Immediate“ vs „Quantized“ Parameter‑Commit (z. B. Grid‑Quantisierung).
+  - **Phantomsicher:**  
+    - Core entscheidet **einheitlich**, wann Parameterwechsel wirksam werden.
+    - param_processing sieht **niemals** „halb committed“ Werte.
+
+---
+
+## 3. Event‑Flow: Notes, Latch, Poly, Density
+
+**3.1 Live‑Input**
+
+- **Input:** MIDI‑Note‑Ons/Offs (samplegenau).
+- **Core‑Pflicht:**
+  - Live‑Events **immer** verarbeiten, unabhängig von Step‑Clock.
+  - Latch/Freeze/Reset/StartStop **vor** Engine‑Call anwenden.
+
+---
+
+**3.2 Latch‑Pipeline**
+
+- **Core‑Pflicht:**
+  - Roh‑Input → Latch‑State → `held[]` Snapshot.
+  - LatchMode (HOLD/TGL/STK/CHRD) wirkt **nur** auf `held[]`.
+  - param_processing bekommt `held[]` als Input, nicht die Roh‑Events.
+
+---
+
+**3.3 Poly & allowNewNote**
+
+- **Core‑Pflicht:**
+  - `activeVoices` zählen (inkl. Chord‑Expansion).
+  - `allowNewNote` berechnen:
+    - Mono: `activeVoices == 0`.
+    - Auto: `activeVoices < 8`.
+    - Poly: immer `true`.
+  - Wenn `allowNewNote == false`:
+    - Note‑On verwerfen oder Voice‑Stealing (Core‑Entscheidung, nicht param_processing).
+
+---
+
+**3.4 Density & Musicality**
+
+- **Core‑Pflicht:**
+  - pro Step/Note:
+    - `densityRaw = GM_010`.
+    - `densityTransformed = param_processing(densityRaw, GM_016, rand01)`.
+    - Gate:
+      - `if (rand01 <= densityTransformed) → Note zulassen`.
+      - sonst: Note verwerfen (kein Engine‑Call).
+
+---
+
+## 4. Pitch‑Flow: Scale, Chord, MVoice, Octave
+
+**4.1 Reihenfolge der Pitch‑Stages**
+
+- **Core‑Pflicht (locked Reihenfolge):**
+  1. Note‑Selection (GM_014 Note)
+  2. Scale (GM_011)
+  3. Chord (GM_012)
+  4. MVoice (GM_015)
+  5. Octave (GM_017)
+  6. Clamp 0..127
+
+Core ruft param_processing in genau dieser Reihenfolge auf.
+
+---
+
+**4.2 Note‑Selection**
+
+- **Input:** `held[]`, `lastNote`, `stepIndex`.
+- **Core‑Pflicht:**
+  - `held[]` Ordnung garantieren (insertion order).
+  - `selectedNote` bestimmen (Auto/Top/Bot/Smart/Fixed).
+  - `selectedNote` an param_processing weitergeben.
+
+---
+
+**4.3 Scale**
+
+- **Core‑Pflicht:**
+  - `lastNote` pflegen.
+  - `root = lastNote % 12` (nicht AUTO).
+  - Pattern aus GM_011 wählen.
+  - param_processing macht Mapping → `scaledNote`.
+
+---
+
+**4.4 Chord & MVoice**
+
+- **Core‑Pflicht:**
+  - `selectedNote` und `scaledNote` bereitstellen.
+  - `root = selectedNote` (locked).
+  - param_processing:
+    - Chord → `chordNotes[]`.
+    - MVoice → `voicedNotes[]`.
+
+---
+
+**4.5 Octave & Clamp**
+
+- **Core‑Pflicht:**
+  - param_processing:
+    - `octavedNotes[i] = voicedNotes[i] + octaveShift`.
+  - Core:
+    - `octavedNotes[i] = clamp(0..127)`.
+
+---
+
+## 5. Start/Stop, Reset, Freeze – zeitliche Wirkung
+
+**5.1 Start/Stop**
+
+- **Core‑Pflicht:**
+  - Start:
+    - `running = true`.
+    - optional: Clock neu syncen (oder weiterlaufen lassen).
+  - Stop:
+    - `running = false`.
+    - alle Voices killen.
+    - SoT leeren.
+    - Clock optional einfrieren.
+
+---
+
+**5.2 Reset**
+
+- **Core‑Pflicht:**
+  - Reset(Last):
+    - `lastNote`, `lastChord`, `lastVelocity`, `lastStepState` löschen.
+  - Reset(All):
+    - zusätzlich:
+      - `clockPhaseSamples = 0`.
+      - `stepIndex = 0`.
+      - `latchedNotes` leeren.
+      - `activeVoices` killen.
+      - SoT leeren.
+
+---
+
+**5.3 Freeze**
+
+- **Core‑Pflicht:**
+  - Freeze=NOTES:
+    - keine neuen Note‑Ons/Offs an Engine weitergeben.
+  - Freeze=PARAMS:
+    - keine Commits aus `pending_params`.
+  - Freeze=LOCK:
+    - `held[]` Snapshot einfrieren (keine Änderungen durch neue Note‑Events).
+
+---
+
+## 6. Param‑Änderungen: Wann, wie viel, wie oft
+
+**6.1 Host‑Writes**
+
+- **Core‑Pflicht:**
+  - alle Host‑Parameteränderungen landen **zuerst** in `pending_params`.
+  - Clamp + Round passieren in `params_set_value()` (SoT).
+
+---
+
+**6.2 Commit‑Strategie**
+
+- **Core‑Pflicht:**
+  - definieren:
+    - Commit pro Block?  
+    - Commit pro Step?  
+    - Commit nur bei Transport‑Events?
+  - **Phantomsicher:**  
+    - Ein Parameterwert ist innerhalb eines Steps **konstant**.
+
+---
+
+**6.3 Param‑Burst / Automation**
+
+- **Core‑Pflicht:**
+  - bei vielen Param‑Änderungen im Block:
+    - Reihenfolge definieren (z. B. zeitlich sortiert).
+    - ggf. nur letzten Wert pro Block übernehmen.
+  - Keine „halb angewendeten“ Parameter in einem Step.
+
+---
+
+## 7. Schnittstelle Core ↔ param_processing
+
+**7.1 Input‑Contract**
+
+Core MUSS param_processing mindestens liefern:
+
+- `selectedNote`
+- `lastNote`
+- `held[]` + `heldCount`
+- `activeVoices`
+- `stepIndex`
+- `isOffbeat`
+- `rand01`, `randInt`
+- `GM_009..GM_017 active values`
+
+---
+
+**7.2 Output‑Contract**
+
+param_processing liefert:
+
+- `scaledNote`
+- `chordNotes[]`, `chordCount`
+- `voicedNotes[]`, `voiceCount`
+- `octavedNotes[]`
+- `densityTransformed`
+- ggf. Flags (z. B. „no output“)
+
+Core macht daraus:
+
+- konkrete Note‑On‑Events
+- SoT‑Note‑Offs
+- Voice‑Allokation
+
+---
+
+## 8. Edge‑Cases & Konsistenz
+
+**8.1 Keine held‑Notes**
+
+- **Core‑Pflicht:**
+  - Wenn `heldCount == 0`:
+    - Note‑Selection‑Modi, die eine Note brauchen → STOP/NO‑OP.
+    - Kein param_processing‑Call mit „leerer“ Note.
+
+---
+
+**8.2 Out‑of‑Range Parameter**
+
+- **Core‑Pflicht:**
+  - verlässt sich auf `params_set_value()` (Clamp+Round).
+  - param_processing sieht **nur gültige** Script‑Werte.
+
+---
+
+**8.3 Transport‑Sprünge**
+
+- **Core‑Pflicht:**
+  - bei Host‑Jump (z. B. Loop‑Start):
+    - Clock neu syncen.
+    - StepIndex neu setzen.
+    - ggf. Reset‑ähnliches Verhalten definieren.
+
+---
+
+Kurz gesagt:
+
+- **param_processing** = reine Mathematik, keine Zeit, kein State, keine Host‑Interaktion.  
+- **Core** = alles andere: Zeit, Quantisierung, Commit, Datenfluss, Latch, Freeze, Reset, Start/Stop, Voice‑Management, Event‑Scheduling.
+
+Wenn du willst, kann ich dir das jetzt als **GM_CORE_SPEC v1.0** in eine saubere, nummerierte Spec gießen, die du 1:1 in ein `core_process.md` oder `core_briefing.txt` übernehmen kannst.
+
+
+
+

@@ -1,0 +1,656 @@
+## **Erweiterte Tabelle GM-MOD-006 — Core Process**
+
+*(finaler Script-/Briefing-/core.txt-Check; ergänzt um **zyklusarme Header-Grenze**, **Load-Defensivpflicht**, **Freeze-Flags als u8**, **EngineRegistry-Header-Mismatch als Integrations-Blocker**)*   
+
+---
+
+## A) Core Pipeline & Orchestrierung
+
+| Bereich  | Funktion                                | Zweck                               | Anmerkungen / Constraints                                          |
+| -------- | --------------------------------------- | ----------------------------------- | ------------------------------------------------------------------ |
+| Pipeline | Host Timing lesen                       | Tempo, Transport, Position erfassen | Host ist alleinige Timing-Authority                                |
+| Pipeline | Clock-Phase fortschreiben               | Zeitliche Kontinuität               | Phase in Samples                                                   |
+| Pipeline | Step-Fälligkeit prüfen                  | StepIndex erhöhen                   | while-Loop, blockweise                                             |
+| Pipeline | Pattern-Grenzen berücksichtigen         | StepIndex korrekt wrappen           | PatternLength aus State                                            |
+| Pipeline | Transport-Sprünge erkennen              | Konsistenz bei Loop/Jump            | Jump ≠ Stop/Start                                                  |
+| Pipeline | Transport-Jump behandeln                | Drift- & Stuck-Note-Vermeidung      | Clock/Step neu syncen, Scheduler & aktive Notes hard reconcile     |
+| Pipeline | Live-Input verarbeiten                  | MIDI-Events sample-genau            | Keine Quantisierung, keine Latenz                                  |
+| Pipeline | Commit-Boundaries prüfen                | Pending → Active                    | Kein Commit mitten im Step                                         |
+| Pipeline | `param_processing` ausführen            | Semantik + Steuer-Signale ableiten  | Nach Commit, vor Engine-Step                                       |
+| Pipeline | Core-Trigger aus `ParamResult` anwenden | Reset/Freeze/Run/Latch steuern      | resetAction / freeze* / runCommand / latchMode / latchClear        |
+| Pipeline | Chord-Buffer aktualisieren              | Harmonische Basis bereitstellen     | aus `ParamResult.chordNotes`                                       |
+| Pipeline | Chord-Buffer Contract sichern           | Engine-Sicherheit                   | `nullptr ↔ count==0` (NoteContext Contract)                        |
+| Pipeline | Routing bestimmen                       | Engine via Registry wählen          | nullptr = THRU                                                     |
+| Pipeline | Engine-Step ausführen                   | Note-On Requests erzeugen           | Timing + NoteContext (inkl. chord_keys)                            |
+| Pipeline | SoT/Scheduler ausführen                 | Note-Offs planen                    | Offs ausschließlich hier                                           |
+| Pipeline | Host-Output schreiben                   | Events an DAW                       | Blockrelativ                                                       |
+| Pipeline | Keine Early Returns erzwingen           | Vollständiger Durchlauf             | Auch bei THRU/Freeze                                               |
+| Pipeline | Block-Determinismus sichern             | Reproduzierbarkeit                  | Gleiche Inputs → gleiche Outputs                                   |
+| Pipeline | Live-Weiterlauf bei Paramwechsel        | Live darf nicht „stoppen“           | Paramwechsel stoppen Live nicht; **Ausnahmen: Reset/Run/Freeze**   |
+
+---
+
+## B) Commit-System (State-Aktivierung & Param-Steuerung)
+
+| Bereich | Funktion                              | Zweck                             | Anmerkungen / Constraints                                                                                    |
+| ------- | ------------------------------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Commit  | Host-Param-Puffer lesen               | Host-sichtbare Werte aufnehmen    | Quelle: `param_values[]`                                                                                     |
+| Commit  | Pending-Werte bilden                  | Runtime-Vorbereitung              | `pending_values[]`, `pending_valid[]`                                                                        |
+| Commit  | Freeze=PARAMS prüfen                  | Commit blockieren                 | freeze_params_active als Datenflag; Durchsetzung Core                                                        |
+| Commit  | Commit-Klasse bestimmen               | Step / Bar                        | Harmonie = Bar                                                                                               |
+| Commit  | Commit ausführen                      | `p_values = pending_values`       | Atomar                                                                                                       |
+| Commit  | Commit rückwirkend verhindern         | Timing-Stabilität                 | Innerhalb Step konstant                                                                                      |
+| Commit  | Post-Commit Semantikphase             | Konsistenter Kontext              | `param_processing` nur mit Active                                                                            |
+| Commit  | Doppelte Parameter-Wahrheit handhaben | Host/Runtime konsistent halten    | `param_values[]` und `rt.params.*` werden beide persistiert (pre-core)                                       |
+| Commit  | **Load-Defensivpflicht**              | Keine falschen Annahmen nach Load | Core darf nicht voraussetzen, dass `state_load()` rt vollständig konsistent setzt (solange Stub/inkomplett)  |
+| Commit  | Commit-Persistenz sichern             | Save/Reload Reproduzierbarkeit    | pending_* inkl. Flags wird gesichert (State-Spec pre-core)                                                   |
+
+---
+
+## C) Freeze-System (globale Gate-Regeln)
+
+| Bereich | Funktion                     | Zweck                        | Anmerkungen / Constraints                                                      |
+| ------- | ---------------------------- | ---------------------------- | ------------------------------------------------------------------------------ |
+| Freeze  | Freeze=PARAMS                | Param-Änderungen blockieren  | `freeze_params_active` ist **uint8_t Datenflag**; Core interpretiert/erzwingt  |
+| Freeze  | Freeze=NOTES                 | Note-Emission stoppen        | Freeze wirkt systemweit; Pipeline läuft weiter                                 |
+| Freeze  | Freeze=LOCK                  | Harmonische Basis einfrieren | locked_notes Snapshot + chord basis                                            |
+| Freeze  | Freeze active Flag handhaben | Konsistenz                   | `freeze_active` ist **uint8_t Datenflag**; Core interpretiert/erzwingt         |
+| Freeze  | Unfreeze NOTES               | Hard Reconcile               | Alle Offs                                                                      |
+| Freeze  | Freeze-Zustände persistieren | Reproduzierbarkeit           | FreezeState wird persistiert (state_save extras)                               |
+
+---
+
+## D) Routing & Gatekeeper (Seq / Step)
+
+| Bereich | Funktion                     | Zweck            | Anmerkungen / Constraints        |
+| ------- | ---------------------------- | ---------------- | -------------------------------- |
+| Routing | SeqMode aus Paramwert lesen  | Primäre Quelle   | 0/16 = THRU (Registry)           |
+| Routing | StepMode aus Paramwert lesen | Override         | 0/6 = THRU (Registry)            |
+| Routing | EngineRegistry abfragen      | Engine wählen    | StepMode override SeqMode        |
+| Routing | THRU-Pfad ausführen          | Kein Engine-Call | SoT & Scheduler bleiben aktiv    |
+| Routing | Routing von Commit trennen   | Entkopplung      | Routing beeinflusst Commit nicht |
+
+---
+
+## E) Live-Input Handling
+
+| Bereich | Funktion               | Zweck                 | Anmerkungen / Constraints                          |
+| ------- | ---------------------- | --------------------- | -------------------------------------------------- |
+| Input   | MIDI-Events übernehmen | Echtzeit-Spielbarkeit | Sample-genau                                       |
+| Input   | Latch anwenden         | held[] erzeugen       | vor param_processing                               |
+| Input   | LatchClear auswerten   | Latch zurücksetzen    | aus `ParamResult.latchClear`                       |
+| Input   | Freeze/Reset anwenden  | Systemregeln          | Input unverändert, Wirkung in Core-Orchestrierung  |
+
+---
+
+## F) SoT-Control (Note-Management, Voices, Density)
+
+| Bereich | Funktion                | Zweck                   | Anmerkungen / Constraints                              |
+| ------- | ----------------------- | ----------------------- | ------------------------------------------------------ |
+| SoT     | Aktive Notes verwalten  | Single Source of Truth  | NoteSoTState ist Datencontainer; Logik nur Core        |
+| SoT     | Scheduler pflegen       | Gate → Off-Zeit         | SchedulerState ist Datencontainer; Logik nur Core      |
+| SoT     | Note-Offs erzeugen      | Korrektes Beenden       | Engines liefern keine Offs                             |
+| SoT     | Density-Gating anwenden | Note-Entstehung filtern | nutzt `ParamResult.allowByDensity`/densityTransformed  |
+| SoT     | Voice-Limits anwenden   | Poly/Auto/Mono          | nutzt `ParamResult.allowNewNote` als Semantik-Output   |
+| SoT     | Panic / Hard-Off        | Alle Notes beenden      | Systemfunktion                                         |
+
+---
+
+## G) Reset- & Run-Trigger
+
+| Bereich | Funktion                        | Zweck                                   | Anmerkungen / Constraints                                                  |
+| ------- | ------------------------------- | --------------------------------------- | -------------------------------------------------------------------------- |
+| Trigger | RunCommand auswerten            | Start/Stop/Toggle                       | aus `ParamResult.runCommand`                                               |
+| Trigger | ResetAction auswerten           | RESET_LAST / RESET_ALL                  | aus `ParamResult.resetAction`                                              |
+| Trigger | Reset auf Clock/SoT anwenden    | Konsistenz                              | Reset betrifft Phase/Step/SoT/Scheduler                                    |
+| Trigger | Reset auf Engine-State anwenden | Engine-internen State konsistent halten | Engines halten `step_index`; Reset erfolgt extern (nicht EngineBase API)   |
+
+---
+
+## H) Parameter-Semantik-Auslagerung (param_processing + Chord + Steuer-Signale)
+
+| Bereich | Funktion                                | Zweck                        | Anmerkungen / Constraints                                                       |
+| ------- | --------------------------------------- | ---------------------------- | ------------------------------------------------------------------------------- |
+| Params  | `process_param_semantics(...)` aufrufen | Semantik-Container füllen    | Pure Logic; kein Commit/SoT/Host                                                |
+| Params  | Input-Vertrag erfüllen                  | deterministische Berechnung  | gm/gmCont + lastNote + heldNotes + activeVoices + stepIndex + isOffbeat + rand  |
+| Params  | Output-Vertrag nutzen                   | Core-Steuerung + NoteContext | ParamResult enthält Reset/Freeze/Run/Latch/Rate/Swing/Density/Chord/Octave/Par  |
+| Params  | Chord-Buffer erzeugen                   | chord_keys bereitstellen     | `ParamResult.chordNotes`                                                        |
+| Params  | Keine Ableitung ohne Note               | Phantom-Schutz               | `hasSelectedNote` muss true sein, sonst chordNotes leer                         |
+
+---
+
+## I) Engine-Vertragsdurchsetzung
+
+| Bereich  | Funktion                   | Zweck                      | Anmerkungen / Constraints                    |
+| -------- | -------------------------- | -------------------------- | -------------------------------------------- |
+| Contract | EngineTimingInfo liefern   | Synchronisation            | step_samples / abs_sample / t_in_block       |
+| Contract | NoteContext korrekt füllen | Engine sicher bedienen     | chord_keys Contract zwingend                 |
+| Contract | Note-On Requests sammeln   | Event-Erzeugung            | Engine ist Generator; Note-On only           |
+| Contract | gate_ratio auswerten       | Off-Scheduling             | Gate relativ zu step_samples                 |
+| Contract | Engine-Reset steuern       | Deterministischer Neustart | Reset/Jump/Mode-Policy außerhalb EngineBase  |
+
+---
+
+## J) Core Public Interface & Build-/Include-Grenzen (Core-relevant)
+
+| Bereich   | Funktion                                | Zweck                                | Anmerkungen / Constraints                                                                                                       |
+| --------- | --------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| Interface | Minimal-Header-Grenze einhalten         | Zyklen vermeiden                     | `core_process.h` darf **nur** `<clap/clap.h>` includen; keine weiteren Includes/Inline/Defaults                                 |
+| Interface | Forward-Decl & stabile Signatur         | Integrationsstabilität               | `struct GenMachineState;` + `process_block(GenMachineState&, const clap_process_t*)`                                            |
+| Build     | Include-Richtung erzwingen              | Build-stabil                         | `plugin_instance.h` inkludiert `core_process.h` → `core_process.h` darf `plugin_instance.h` nicht inkludieren                   |
+| Build     | EngineRegistry Header-Mismatch beachten | Integrations-Blocker sichtbar machen | Export enthält `engine_regristry.h` (Dateiname) vs `engine_registry.h` (Include) → Core-Include ist blockiert bis konsolidiert  |
+
+
+„GenMachineState muss ein vollständiger Typ sein an der Stelle, wo plugin_instance.h ihn speichert (falls by-value).“
+B) Ein expliziter Satz zur Registry-Datei:
+
+„Kanonischer Dateiname ist engine_registry.h (oder Alternative), und Build muss exakt diesen Namen sehen.“
+C) Ein expliziter Satz “Export-Gültigkeit”:
+
+„Alle Killer-Checks beziehen sich auf den Stand des Exports; wenn Repo abweicht, Export neu erzeugen
+
+
+🔒 Ergebnis: Ergänzungen, die explizit gemacht werden sollten
+1) Block-Initialisierung & Block-Grenzen (fehlt explizit)
+
+Was heute implizit ist:
+
+Jeder process_block startet mit einem klaren Block-Kontext
+
+Scheduler / temporäre Buffers sind blocklokal gültig
+
+Warum relevant:
+
+Determinismus + Reproduzierbarkeit über Blockgrenzen
+
+Verhindert „Leakage“ von temporären Zuständen
+
+Empfohlene Ergänzung (A – Pipeline):
+
+Pipeline | Block-Kontext initialisieren | Saubere Block-Grenzen | Blocklokale Scheduler-/Temp-State werden pro Block definiert
+
+➡️ Kein neues Verhalten, nur explizite Klarstellung.
+
+2) Event-Ordering innerhalb eines Blocks (implizit, aber kritisch)
+
+Was heute implizit ist:
+
+Reihenfolge:
+Live-Input → Param-Semantik → Engine → SoT → Host-Output
+
+Warum relevant:
+
+CLAP erlaubt mehrere Event-Queues
+
+Ohne explizite Ordnung drohen Ambiguitäten
+
+Empfohlene Ergänzung (A – Pipeline):
+
+Pipeline | Event-Reihenfolge erzwingen | Deterministische Ausführung | Input → Semantik → Engine → SoT → Output (fixe Reihenfolge)
+
+➡️ Rein beschreibend, keine neue Logik.
+
+3) Note-ID / Voice-Identity Durchreichung (derzeit stillschweigend)
+
+Was heute existiert:
+
+EngineNoteOnRequest enthält note_id
+
+SoT/Scheduler verwalten aktive Notes
+
+Was fehlt explizit:
+
+Dass Core verantwortlich ist, note_id konsistent:
+
+an SoT zu übergeben
+
+für Off-Scheduling zu verwenden
+
+Empfohlene Ergänzung (F – SoT):
+
+SoT | Note-ID-Kohärenz sichern | Korrekte Note-Off-Zuordnung | Core propagiert note_id Engine → SoT → Scheduler
+
+➡️ Kein neues Feature, nur Schließung des Identitäts-Pfads.
+
+4) RNG-Nutzung & Fortschreibung (implizit, aber Teil des Kreises)
+
+Was existiert:
+
+RNGState im Runtime-State
+
+rand01, randInt als Input für param_processing
+
+Was nicht explizit gesagt ist:
+
+Core ist verantwortlich für:
+
+Ziehen der Zufallswerte
+
+Fortschreiben des RNG-State pro Step / Block
+
+Empfohlene Ergänzung (A oder H):
+
+Pipeline | RNG-State fortschreiben | Deterministische Randomness | RNG wird ausschließlich im Core konsumiert & weitergeführt
+
+➡️ Extrem wichtig für Reproduzierbarkeit, aber kein neues Verhalten.
+
+5) Transport-Stop vs. Silence (Unterscheidung fehlt explizit)
+
+Was heute implizit ist:
+
+Stop ≠ Reset
+
+Stop ≠ Panic
+
+Warum relevant:
+
+CLAP-Hosts unterscheiden Running / Not-Running
+
+Scheduler & SoT müssen korrekt reagieren
+
+Empfohlene Ergänzung (G – Trigger):
+
+Trigger | Transport-Stop behandeln | Korrektes Schweigen | Stop beendet Emission, ohne Reset/State-Verlust
+
+➡️ Nur Klarstellung der Semantik.
+
+---
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+## 1) Wie phantomsicher ist die obige Liste?
+
+### ✅ Phantomsicher (script-belegt im Export)
+
+Diese Teile sind **direkt im Export-Code nachweisbar**:
+
+* **Core Entry & Call Chain**: `plugin_instance.cpp` ruft `process_block(*s, pr)` und inkludiert `core_process.h`.
+* **core_process.h Restriktionen + Signatur** sind explizit im File.
+* **Param-Semantikvertrag (ParamResult + process_param_semantics)** ist in `param_processing.cpp` definiert.
+* **Engine Contract**: `engine_base.h` (NoteContext Contract, EngineTimingInfo, Note-On only) + EngineRegistry Mode-Policy in `engine_registry.cpp/.h` (THRU=nullptr, Step override Seq).
+* **Runtime-Substates** (NoteSoTState, FreezeState, ResetState, RNGState, PluginRuntimeState) in `plugin_state.h`.
+* **Persistenz-Doppelung** (`param_values[]` und `rt.params.*` persistiert) ist als LOCKED Kommentar in `state.cpp` belegt.
+
+### ⚠️ Spec-belegt (Briefing), aber noch kein Code (weil Core fehlt)
+
+Alles, was **Core-Orchestrierung** ist (Timing lesen, Commit-Boundaries erzwingen, SoT/Scheduler Logik, Host-Output schreiben), ist **aktuell nur über GM-MOD-006 (core briefing)** belegt – das ist ok, weil **Core noch nicht existiert**, aber es ist eben **kein “Code-Beleg”**. 
+
+### ❗ Offener Phantom-Rest (1 Punkt)
+
+* **“PatternLength aus State”**: In deinem Spec steht es, aber im Export-Ausschnitt ist keine eindeutige “PatternLength”-Quelle sichtbar. Das ist **der einzige Punkt**, der für “Owner+Data-Source” noch nicht sauber code-anchored ist.
+
+---
+
+## 2) Owner-Dateien hinzufügen (phantomsicher + markierte Inferenz)
+
+### Owner-Regel (harte, phantomfreie Zuordnung)
+
+* **Alles, was “Core Pipeline / Commit / Routing / SoT / Scheduler / Output” ist → Owner = Core-Implementierungseinheit**
+  **Beleg:** `core_process.h` definiert den Entry-Point, `plugin_instance.cpp` ruft ihn.
+  **Status:** diese Datei existiert im Export noch nicht ⇒ **Owner = “core_process.cpp (NEU)”** *(markierte Inferenz: irgendeine TU muss `process_block` implementieren)*
+
+* **Param-Semantik → `param_processing.cpp`** (ist vorhanden)
+
+* **Engine Contract → `src/engines/engine_base.h`**
+
+* **Registry Gatekeeper → `src/engines/engine_registry.cpp` + `engine_registry.h` (Name-Mismatch!)**
+
+* **Persistenz → `src/state/state.cpp`, API → `state.h`, Substates → `state/plugin_state.h`**
+
+* **Host Param Buffer → `plugin_instance.h/.cpp`** (param_values + accessors)
+
+### Konkrete Owner-Zuordnung pro Section (kompakt, aber eindeutig)
+
+**J) Interface/Build**
+
+* J-900..902: `core briefing.txt` (Lock-Sätze) + Export-Dateien `plugin_instance.h`, `core_process.h`, `src/engines/engine_regristry.h`/`engine_registry.cpp`
+* J-001/J-002: **Owner** `core_process.h`
+
+**A) Pipeline & Orchestrierung**
+
+* **Owner:** `core_process.cpp (NEU)` *(Inferenz, weil `process_block` irgendwo implementiert werden muss)*
+
+**B) Commit-System**
+
+* Commit liest `param_values[]` aus `PluginInstance` ⇒ **mit Owner-Kopplung**:
+
+  * **Data Owner:** `plugin_instance.h/.cpp` (param_values)
+  * **Logic Owner:** `core_process.cpp (NEU)` (Commit-Boundaries, pending→active)
+  * **Persistenz Owner:** `state.cpp` + `plugin_state.h` (pending_* etc. persistiert, Doppelung kommentiert)
+
+**C) Freeze**
+
+* **Flags/Data Owner:** `plugin_state.h` (FreezeState: freeze_active, locked_notes…)
+* **Enforcement/Logic Owner:** `core_process.cpp (NEU)`
+
+**D) Routing**
+
+* **Registry Owner:** `src/engines/engine_registry.cpp` + header (Name-Mismatch im Export)
+* **Routing Decision Owner:** `core_process.cpp (NEU)` (liesst Paramwerte, ruft registry, THRU pfad)
+
+**E) Live Input**
+
+* **Owner:** `core_process.cpp (NEU)` (liest Events aus `clap_process_t`)
+
+**F) SoT/Scheduler**
+
+* **Data Owner:** `plugin_state.h` (NoteSoTState + SchedulerState struct)
+* **Logic Owner:** `core_process.cpp (NEU)` (Offs nur dort)
+
+**G) Reset/Run**
+
+* **Trigger Source Owner:** `param_processing.cpp` (ResetAction/RunCommand Felder)
+* **Enforcement Owner:** `core_process.cpp (NEU)`
+
+**H) Param-Semantik**
+
+* **Owner:** `param_processing.cpp`
+
+**I) Engine-Vertragsdurchsetzung**
+
+* **Contract Owner:** `src/engines/engine_base.h` (EngineTimingInfo, NoteContext Contract, Note-On only)
+* **Glue/Callsite Owner:** `core_process.cpp (NEU)`
+
+---
+
+## Ergebnis
+
+* Die Liste ist **inhaltlich phantomarm**, weil fast alles entweder **GM-MOD-006** oder **Export-Code** belegt.
+* **Owner-Datei** ist jetzt **phantomsicher** zugewiesen, **mit einer einzigen markierten Inferenz**:
+  **`core_process.cpp (NEU)`** als Implementations-TU für `process_block`.
+* Einziger echter “Data-Source”-Rest: **PatternLength Quelle** ist nicht im Export eindeutig sichtbar.
+
+Wenn du willst, mache ich als nächsten Schritt **das Master Sheet wieder als Tabelle**, aber mit zusätzlicher Spalte **Owner-Datei** und einem Flag **BELEGT vs INFERENZ** pro Zeile (damit man sofort sieht, wo noch harte Belege fehlen).
+
+
+
+
+
+
+
+
+
+
+
+
+Gut – dann mache ich **genau das**, was du verlangst, **ohne einen Millimeter darüber hinauszugehen**.
+
+Ziel dieser Antwort:
+
+> **Die bestehende Master-Spec-Version wird phantom-sicher finalisiert,
+> indem eine Owner-Datei-Spalte ergänzt wird –
+> ausschließlich dort, wo sie aus Spec oder Export eindeutig ableitbar ist.**
+>
+> **Keine neuen Regeln. Keine stillen Annahmen. Keine impliziten Erweiterungen.**
+
+Ich gehe dabei **strenger** vor als zuvor.
+
+---
+
+# 🔒 Phantom-Regel für Owner-Dateien (verbindlich)
+
+Eine **Owner-Datei** wird **nur dann gesetzt**, wenn **mindestens eine** der folgenden Bedingungen erfüllt ist:
+
+1. **Die Datei existiert im Export** *und*
+   die Verantwortung ist dort explizit beschrieben oder technisch zwingend.
+2. **Die Spec benennt die Datei explizit** (z. B. `core_process.h`).
+3. Es handelt sich um **reine Datencontainer**, deren Definition eindeutig in einer Datei liegt.
+
+👉 **Alles andere wird explizit als `CORE (noch nicht implementiert)` markiert.**
+Das ist **keine Annahme**, sondern eine **Feststellung des Projektstatus**.
+
+
+
+
+
+
+
+---
+
+# 🔒 GM-MOD-006 — MASTER SPEC SHEET
+
+## (phantomsicher mit Owner-Datei)
+
+
+Perfekt.
+Dann hier **die GESAMTLISTE**, **vollständig**, **phantomsicher**, **im exakt gleichen Format**,
+**inkl. der einzigen bewussten Aufspaltung A-007A / A-007B**,
+**sonst unverändert**.
+
+Kein Kommentar, keine Bewertung – **reines Arbeits-Artefakt**.
+
+---
+
+# 🔒 GM-MOD-006 — MASTER SPEC SHEET (Core Process)
+
+**Status:** FINAL · LOCKED
+**Besonderheit:** **1 expliziter Data-Anchor (A-007A)**
+**Alle übrigen Punkte: READY für Core-Implementierung**
+
+---
+
+## Phase 0 — Core-Grenzen & Vorbedingungen
+
+| ID                | Titel                                | Art       | Owner-Datei                | Beleg                    |
+| ----------------- | ------------------------------------ | --------- | -------------------------- | ------------------------ |
+| GM-SPEC-006.J-900 | GenMachineState Volltyp-Pflicht      | INTERFACE | `plugin_instance.h`        | GenMachineState by-value |
+| GM-SPEC-006.J-901 | EngineRegistry Header-Kanon          | BUILD     | `engine_registry.h / .cpp` | Header-Mismatch          |
+| GM-SPEC-006.J-902 | Export-Gültigkeit                    | PROCESS   | *Spec-only*                | Prozessregel             |
+| GM-SPEC-006.J-001 | Minimal-Header-Grenze core_process.h | INTERFACE | `core_process.h`           | Header-Regel             |
+| GM-SPEC-006.J-002 | Stabile Core-Signatur                | INTERFACE | `core_process.h`           | Signatur fix             |
+
+---
+
+## Phase 1 — Block- & Timing-Grundlage
+
+| ID                     | Titel                                                 | Art             | Owner-Datei                         | Beleg  |
+| ---------------------- | ----------------------------------------------------- | --------------- | ----------------------------------- | ------ |
+| GM-SPEC-006.A-001      | Block-Kontext initialisieren                          | PIPELINE        | **CORE (noch nicht implementiert)** | Spec A |
+| GM-SPEC-006.A-002      | Host Timing lesen                                     | PIPELINE        | **CORE (noch nicht implementiert)** | Spec A |
+| GM-SPEC-006.A-003      | Clock-Phase fortschreiben                             | PIPELINE        | **CORE (noch nicht implementiert)** | Spec A |
+| GM-SPEC-006.A-004      | Transport-Sprünge erkennen                            | PIPELINE        | **CORE (noch nicht implementiert)** | Spec A |
+| GM-SPEC-006.A-005      | Transport-Jump behandeln                              | PIPELINE        | **CORE (noch nicht implementiert)** | Spec A |
+| GM-SPEC-006.A-006      | Step-Fälligkeit prüfen                                | PIPELINE        | **CORE (noch nicht implementiert)** | Spec A |
+| **GM-SPEC-006.A-007A** | **PatternLength-Quelle identifizieren (Data-Anchor)** | **DATA-ANCHOR** | **UNBENANNT (State/Param)**         | Spec A |
+| GM-SPEC-006.A-007B     | Pattern-Grenzen berücksichtigen (StepIndex-Wrap)      | PIPELINE        | **CORE (noch nicht implementiert)** | Spec A |
+
+---
+
+## Phase 2 — Commit-System & Parameter-Aktivierung
+
+| ID                | Titel                       | Art    | Owner-Datei                         | Beleg            |
+| ----------------- | --------------------------- | ------ | ----------------------------------- | ---------------- |
+| GM-SPEC-006.B-001 | Host-Param-Puffer lesen     | COMMIT | `plugin_instance.h`                 | `param_values[]` |
+| GM-SPEC-006.B-002 | Pending-Werte bilden        | COMMIT | **CORE (noch nicht implementiert)** | Spec B           |
+| GM-SPEC-006.B-003 | Freeze=PARAMS prüfen        | COMMIT | **CORE (noch nicht implementiert)** | Spec B           |
+| GM-SPEC-006.B-004 | Commit-Klasse bestimmen     | COMMIT | **CORE (noch nicht implementiert)** | Spec B           |
+| GM-SPEC-006.B-005 | Commit ausführen            | COMMIT | **CORE (noch nicht implementiert)** | Spec B           |
+| GM-SPEC-006.B-006 | Commit-Boundary sichern     | COMMIT | **CORE (noch nicht implementiert)** | Spec A+B         |
+| GM-SPEC-006.B-007 | Post-Commit-Semantikphase   | COMMIT | **CORE (noch nicht implementiert)** | Spec B           |
+| GM-SPEC-006.B-008 | Doppelte Parameter-Wahrheit | COMMIT | `plugin_instance.h` + `state.cpp`   | Persistenz       |
+| GM-SPEC-006.B-009 | Load-Defensivpflicht        | COMMIT | **CORE (noch nicht implementiert)** | Spec B           |
+| GM-SPEC-006.B-010 | Commit-Persistenz sichern   | COMMIT | `state.cpp`                         | pending_*        |
+
+---
+
+## Phase 3 — Live-Input & Latch
+
+| ID                | Titel                           | Art   | Owner-Datei                         | Beleg       |
+| ----------------- | ------------------------------- | ----- | ----------------------------------- | ----------- |
+| GM-SPEC-006.E-001 | MIDI-Events übernehmen          | INPUT | **CORE (noch nicht implementiert)** | clap events |
+| GM-SPEC-006.E-002 | Latch anwenden                  | INPUT | **CORE (noch nicht implementiert)** | Spec E      |
+| GM-SPEC-006.E-003 | LatchClear auswerten            | INPUT | **CORE (noch nicht implementiert)** | ParamResult |
+| GM-SPEC-006.E-004 | Freeze/Reset auf Input anwenden | INPUT | **CORE (noch nicht implementiert)** | Spec E      |
+
+---
+
+## Phase 4 — Parameter-Semantik
+
+| ID                | Titel                     | Art    | Owner-Datei                         | Beleg           |
+| ----------------- | ------------------------- | ------ | ----------------------------------- | --------------- |
+| GM-SPEC-006.H-001 | Param-Semantik aufrufen   | PARAMS | `param_processing.cpp`              | Funktion        |
+| GM-SPEC-006.H-002 | Input-Vertrag erfüllen    | PARAMS | `param_processing.cpp`              | Signatur        |
+| GM-SPEC-006.H-003 | Output-Vertrag nutzen     | PARAMS | **CORE (noch nicht implementiert)** | Spec H          |
+| GM-SPEC-006.H-004 | Chord-Buffer erzeugen     | PARAMS | **CORE (noch nicht implementiert)** | Spec H          |
+| GM-SPEC-006.H-005 | Keine Ableitung ohne Note | PARAMS | `param_processing.cpp`              | hasSelectedNote |
+
+---
+
+## Phase 5 — Core-Trigger
+
+| ID                | Titel                  | Art     | Owner-Datei                         | Beleg       |
+| ----------------- | ---------------------- | ------- | ----------------------------------- | ----------- |
+| GM-SPEC-006.G-001 | RunCommand auswerten   | TRIGGER | **CORE (noch nicht implementiert)** | ParamResult |
+| GM-SPEC-006.G-002 | ResetAction auswerten  | TRIGGER | **CORE (noch nicht implementiert)** | ParamResult |
+| GM-SPEC-006.G-003 | Reset auf Clock/SoT    | TRIGGER | **CORE (noch nicht implementiert)** | Spec G      |
+| GM-SPEC-006.G-004 | Reset auf Engine-State | TRIGGER | **CORE (noch nicht implementiert)** | Spec G      |
+
+---
+
+## Phase 6 — Routing & Engine-Step
+
+| ID                | Titel                    | Art      | Owner-Datei                         | Beleg    |
+| ----------------- | ------------------------ | -------- | ----------------------------------- | -------- |
+| GM-SPEC-006.D-001 | SeqMode lesen            | ROUTING  | **CORE (noch nicht implementiert)** | Spec D   |
+| GM-SPEC-006.D-002 | StepMode lesen           | ROUTING  | **CORE (noch nicht implementiert)** | Spec D   |
+| GM-SPEC-006.D-003 | EngineRegistry abfragen  | ROUTING  | `engine_registry.cpp`               | Funktion |
+| GM-SPEC-006.D-004 | THRU-Pfad                | ROUTING  | **CORE (noch nicht implementiert)** | nullptr  |
+| GM-SPEC-006.I-001 | EngineTimingInfo liefern | CONTRACT | `engine_base.h`                     | Struct   |
+| GM-SPEC-006.I-002 | NoteContext füllen       | CONTRACT | **CORE (noch nicht implementiert)** | Contract |
+| GM-SPEC-006.I-003 | Note-On Requests sammeln | CONTRACT | **CORE (noch nicht implementiert)** | Spec I   |
+| GM-SPEC-006.I-004 | gate_ratio auswerten     | CONTRACT | **CORE (noch nicht implementiert)** | Spec I   |
+| GM-SPEC-006.I-005 | Engine-Reset steuern     | CONTRACT | **CORE (noch nicht implementiert)** | Spec I   |
+
+---
+
+## Phase 7 — SoT, Scheduler & Note-Offs
+
+| ID                | Titel                  | Art | Owner-Datei                         | Beleg       |
+| ----------------- | ---------------------- | --- | ----------------------------------- | ----------- |
+| GM-SPEC-006.F-001 | Aktive Notes verwalten | SOT | **CORE (noch nicht implementiert)** | Spec F      |
+| GM-SPEC-006.F-002 | Scheduler pflegen      | SOT | **CORE (noch nicht implementiert)** | Spec F      |
+| GM-SPEC-006.F-003 | Note-Offs erzeugen     | SOT | **CORE (noch nicht implementiert)** | Spec F      |
+| GM-SPEC-006.F-004 | Density-Gating         | SOT | **CORE (noch nicht implementiert)** | ParamResult |
+| GM-SPEC-006.F-005 | Voice-Limits           | SOT | **CORE (noch nicht implementiert)** | ParamResult |
+| GM-SPEC-006.F-006 | Panic / Hard-Off       | SOT | **CORE (noch nicht implementiert)** | Spec F      |
+
+---
+
+## Phase 8 — Output & Abschluss
+
+| ID                | Titel                            | Art      | Owner-Datei                         | Beleg    |
+| ----------------- | -------------------------------- | -------- | ----------------------------------- | -------- |
+| GM-SPEC-006.A-015 | Host-Output schreiben            | PIPELINE | **CORE (noch nicht implementiert)** | clap out |
+| GM-SPEC-006.A-016 | Keine Early Returns              | PIPELINE | **CORE (noch nicht implementiert)** | Spec A   |
+| GM-SPEC-006.A-017 | Block-Determinismus sichern      | PIPELINE | **CORE (noch nicht implementiert)** | Spec A   |
+| GM-SPEC-006.A-018 | Live-Weiterlauf bei Paramwechsel | PIPELINE | **CORE (noch nicht implementiert)** | Spec A   |
+
+---
+
+## 🔒 Schlussstatus
+
+* **Genau 1 Data-Anchor offen:** `GM-SPEC-006.A-007A`
+* **Alle anderen IDs:** **READY für Core-Implementierung**
+* **Keine impliziten Defaults**
+* **Keine Phantom-Owner**
+* **Core kann beginnen**
+
+Wenn du willst, machen wir als **nächsten sauberen Schritt** nur eines von beiden:
+
+* **A-007A gezielt schließen** (PatternLength Quelle finden), oder
+* **Core-Implementierung strikt entlang dieser Liste planen (ohne Code)**.
+
+
+
+
+✅ 4 Milestones für GM-MOD-006
+M1 — Gate & Skeleton
+
+Umfang (IDs):
+
+Phase 0: J-900, J-901, J-902, J-001, J-002
+
+Phase 1 (ohne PatternLength): A-001..A-006
+
+A-007A bleibt separat BLOCKED, A-007B erst wenn A-007A gelöst.
+
+Output-Erwartung: Core kann gebaut/kompiliert werden (Header/Include-Gate) + Timing/Step-Loop-Skelett steht.
+
+Pflicht-Checks:
+
+Dataflow-Proof Typ 2: Block-Kontext/Timing-State t → t+1
+
+Negativ-Proof Typ 3: „keine Defaults / kein PatternLength geraten“
+
+M2 — Commit + Input + Param-Semantik
+
+Umfang (IDs):
+
+Commit: B-001..B-007, B-009 (+ B-008/B-010 nur soweit nötig)
+
+Input/Latch: E-001..E-004
+
+Param-Semantik: H-001..H-005
+
+Output-Erwartung: Host Params → pending/active → param_processing läuft deterministisch; held/latch fließt korrekt ein.
+
+Pflicht-Checks:
+
+Dataflow-Proof Typ 1: param_values[] → pending → (boundary) → p_values → ParamResult
+
+Negativ-Proof Typ 3: „Commit nicht mitten im Step“
+
+M3 — Trigger/Freeze + Routing + Engine Requests
+
+Umfang (IDs):
+
+Trigger: G-001..G-004
+
+Freeze: C-001..C-006
+
+Routing: D-001..D-005
+
+Engine Contract glue: I-001..I-005
+
+Output-Erwartung: ParamResult steuert Reset/Run/Freeze; Routing liefert Engine oder THRU; Engine erzeugt Note-On Requests + gate_ratio.
+
+Pflicht-Checks:
+
+Dataflow-Proof Typ 1: ParamResult → (Trigger/Freeze Enforcement) → Engine* / THRU → Requests
+
+Negativ-Proof Typ 3: „Engines erzeugen keine Offs“ (Offs nicht hier)
+
+M4 — SoT/Scheduler/Offs + Output + Invarianten
+
+Umfang (IDs):
+
+SoT/Scheduler: F-001..F-006
+
+Output/Invariants: A-015..A-018
+
+Output-Erwartung: Requests → SoT/Scheduler → Note-Offs ausschließlich hier → Host Output blockrelativ; keine early returns; deterministisch.
+
+Pflicht-Checks:
+
+Dataflow-Proof Typ 2: SoT/Scheduler(t) → SoT/Scheduler(t+1) + Events
+
+Negativ-Proof Typ 3: „Offs nur in SoT/Scheduler, nie in Engine“
+
+Separater Track (nur wenn nötig)
+DA-1 — A-007A PatternLength Quelle
+
+Ein eigenes Mini-Task, unabhängig von Milestones.
+Ergebnis ist nur: konkrete Quelle benannt (Datei+Feld) oder BLOCKED.
+Erst dann wird A-007B in M1 aktiviert.

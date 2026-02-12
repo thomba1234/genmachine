@@ -1,0 +1,2626 @@
+
+
+# GENMACHINE — MASTER BRIEFING 1.0
+
+## (FULL CONTENT · NO OMISSIONS · SCRIPT-DEVELOPER INPUT · INCLUDING STRICT-MODE-CONTROL SECTION)
+
+### Dokumentzweck
+
+Dieses Dokument ist die **einzige Wahrheit** für einen **Script-Entwickler-Bot**, der **keinerlei Projektkontext** hat.
+Es enthält:
+
+1. **LLM-Kontrollsektion** (Strict Mode / Anti-Phantom / Validation) — *vollständig integriert*
+2. **GenMachine Systembeschreibung** (CLAP MIDI, Architektur)
+3. **Routing/SoT/Commit/Freeze/Latch/Reset Regeln**
+4. **Parameter-Meta-Spezifikation (GM-PMETA-003..020)** inkl. Overrides/Ist-Stand
+5. **Save/Load/SaveAs Gegencheck** (prüfbar)
+6. **A/B-Statusmap** für Implementationsworkflow
+7. **Legacy-Hinweise** ohne Löschanweisung
+
+---
+
+## TEIL 1 — LLM-STRICT MODE / ANTI-PHANTOM MECHANIK (MUSS ENTHALTEN SEIN)
+
+> Kontext: “Sicherheit” meint hier **keine gefährlichen Inhalte**, sondern **Aufgabentreue ohne Halluzinationen**.
+
+### 1) Der wichtigste Punkt: Das Modell darf nicht raten
+
+Halluzinationen entstehen, wenn ein Modell glaubt, „etwas liefern zu müssen“, obwohl Informationen fehlen.
+
+**Lösung (harte Regeln):**
+
+* „Wenn du etwas nicht weißt, sag es.“
+* „Wenn Informationen fehlen, frage nach.“
+* „Erfinde niemals Funktionen, APIs, Klassen oder Befehle.“
+* „Nutze nur das, was ich dir gegeben habe.“
+
+### 2) Constraints statt nur Anweisungen
+
+LLMs folgen Regeln zuverlässiger, wenn sie als **harte Bedingungen** formuliert sind.
+
+Beispiel:
+
+* ❌ „Bitte schreibe ein Script, das X macht.“
+* ✔️ „Schreibe ein Script, das X macht. **Du darfst nur Befehle verwenden, die ich explizit genannt habe. Wenn etwas fehlt, musst du nachfragen. Du darfst keine Funktionen erfinden.**“
+
+### 3) Konkrete Ressourcen geben
+
+Damit kein Phantom entsteht, muss der Bot bekommen:
+
+* vorhandene Funktionen/Module
+* vorhandene Dateistruktur
+* API-Signaturen
+* Parameterlisten / Enums / Defaults
+
+### 4) Strict Mode Prompting (Vorlage)
+
+```
+DU BIST IM STRICT MODE.
+REGELN:
+1. Du darfst keine Funktionen, Module oder Klassen erfinden.
+2. Du darfst nur Code erzeugen, der syntaktisch gültig ist.
+3. Wenn Informationen fehlen, musst du nachfragen.
+4. Wenn die Aufgabe unklar ist, musst du nachfragen.
+5. Wenn du etwas nicht weißt, sag „Unklar“.
+6. Du darfst keine Annahmen treffen.
+
+AUFGABE:
+<deine Aufgabe>
+```
+
+### 5) Validation Prompts (Self-Check)
+
+```
+Prüfe deinen Output gegen die Strict-Mode-Regeln.
+Liste alle Verstöße auf.
+Wenn Verstöße existieren, korrigiere den Output.
+```
+
+### 6) Tool-Gating (falls Systembau)
+
+* Modell darf nur definierte Tools nutzen
+* Tools validieren Eingaben
+* Tools lehnen ungültige Befehle ab
+
+### 7) Schema-Erzwingung (JSON/YAML/Script Blocks)
+
+Beispiel:
+
+```
+{
+  "status": "ok | error",
+  "code": "<gültiger Code oder leer>",
+  "notes": "<keine Erfindungen>"
+}
+```
+
+### 8) Ultimativer Anti-Halluzinations-Schalter
+
+> „Wenn du dir nicht 100% sicher bist, gib keine Antwort.“
+
+
+
+Projektbeschreibung
+
+## TEIL 1 GENMACHINE SYSTEMARCHITEKTUR (CLAP · MIDI · DETERMINISTISCH)
+
+### GM-SYS-001 Name
+
+GenMachine
+
+### GM-SYS-002 Typ
+
+CLAP Plugin
+
+### GM-SYS-003 Kategorie
+
+Generative MIDI Instrument / Note Effect für Bitwig
+
+### GM-SYS-004 CLAP-Pflichtumfang
+
+
+GM‑SYS‑004 CLAP‑Pflichtumfang
+Der Sequencer implementiert den vollständigen CLAP‑Pflichtumfang:
+• 	Note‑In Port
+• 	Note‑Out Port
+• 	Param Extension
+• 	State Extension
+• 	Transport Support
+• 	Alleiniger Host: Bitwig
+
+Diese Komponenten bilden die technische Grundlage für deterministisches Timing, Host‑Synchronisation und vollständige Automations‑/State‑Integration.
+
+GM‑SYS‑005 Host ist Timing Authority
+Der Host ist die alleinige Quelle für alle Transport‑ und Timing‑Informationen.
+• 	Tempo
+• 	Start / Stop
+• 	Song Position
+Diese Werte werden nicht vom Plugin erzeugt oder verändert.
+Alle Engine‑Berechnungen richten sich strikt nach den Host‑Daten.
+
+GM‑SYS‑006 Live Input
+Live‑MIDI‑Input wird sample‑genau verarbeitet und niemals quantisiert.
+• 	Keine Rundung auf Steps
+• 	Keine Grid‑Anpassung
+• 	Keine zeitliche Manipulation
+• 	Keine Latenz durch Quantisierung
+
+Live‑Input ist die Grundlage für natürliches Spiel, Latch, Freeze, Commit und Recording. Alle Funktionen, die Live‑Spiel betreffen, arbeiten mit echten Zeitstempeln.
+
+GM‑SYS‑007 Quantisierung
+Quantisierung ist ausschließlich im Engine‑Step‑Kontext erlaubt.
+Erlaubt:
+• 	Engine‑Step‑Timing
+• 	Swing / Groove
+• 	Step‑basierte Rhythmik
+
+Nicht erlaubt:
+• 	Input Handler
+• 	Note‑SoT (Start‑of‑Tick)
+• 	Latch
+• 	Freeze
+• 	Commit
+• 	Live‑Recording
+
+Damit bleibt Live‑Input natürlich, während die Engine deterministisch und musikalisch quantisiert arbeitet.
+
+GM‑SYS‑008 Parameter‑Quantisierung (Engine‑Commit‑System)
+
+Parameteränderungen wirken nicht sofort, sondern werden an definierten musikalischen Commit‑Punkten übernommen.
+
+Commit‑Raster:
+A. Step‑Commit (Standard)
+Für rhythmische und engine‑kritische Parameter:
+• 	Sync Rate
+• 	Engine Mode
+• 	Humanize
+• 	Swing
+• 	Gate
+• 	Velocity‑Model
+• 	Latch/Freeze Commit
+
+B. Bar‑Commit
+Für harmonische oder strukturelle Änderungen:
+• 	Chord Change
+• 	Root Change
+• 	Scale Change
+• 	Pattern Change
+
+C. Phrase‑Commit (optional)
+Für mehrtaktige oder generative Systeme:
+• 	Multi‑Bar‑Arps
+• 	Progression Engines
+• 	Generative Patterns
+
+Parameteränderungen werden als pending gespeichert und erst am nächsten Commit‑Point übernommen.
+Dies verhindert Glitches, Timing‑Sprünge und zerstückelte Phrasen.
+
+### GM-SYS-008 Poly/Mono
+
+Keine globale Voice-Begrenzung (System ist polyphon & monophon nutzbar).
+
+---
+
+## TEIL 2 — PHYSISCHE PROJEKTSTRUKTUR (MUSS ENTHALTEN SEIN)
+
+Root:
+
+* `CMakeLists.txt`
+* `build/` (Generated – nicht Teil der Logik)
+* `external/` (CLAP SDK etc.)
+* `src/`
+
+  * `core_process.cpp`
+  * `core_process.h`
+  * `main.cpp`
+  * `params.cpp`
+  * `params.h`
+  * `plugin_instance.h`
+  * `plugin_state.h`
+  * `state.cpp`
+  * `state.h`
+  * `engines/`
+
+    * `engine_base.h`
+    * `engine_registry.cpp`
+    * `engine_registry.h`
+
+	seq/
+
+   	 * `engine_arp.cpp`
+    	* `engine_random.cpp`
+    	* `engine_3.cpp`
+    	* `engine_4.cpp
+    	* `engine_5.cpp`
+    	* `engine_6.cpp`
+    	* `engine_7.cpp`
+    	* `engine_8.cpp`
+    	* `engine_9.cpp`
+    	* `engine_10.cpp`
+   	 * `engine_11.cpp`
+   	 * `engine_12.cpp`
+   	 * `engine_13.cpp``
+   	 * `engine_13.cpp``
+
+	step/
+
+   	 * `step_1.cpp`
+    	* `step_2.cpp`
+    	* `step_3.cpp`
+    	* `step 4.cpp
+    	* `step_5.cpp`
+   
+---
+
+## TEIL 3 — DATEI-ZUSTÄNDIGKEITEN (MUSS ENTHALTEN SEIN)
+
+- CMakeLists.txt: Build-Konfiguration / Target-Definition / CLAP‑Export / Include‑Pfad‑Management — keine Logik, keine Architekturentscheidungen
+
+- main.cpp: CLAP Descriptor / Feature Registrierung / Factory / Entry — keine Businesslogik
+
+- plugin_instance.h: CLAP Schnittstelle / Weiterleitung an core_process — keine Businesslogik
+
+- params.*: Parameter-Meta (Enum, Text, Default, Range) — keine Runtime-Logik
+
+- plugin_state.*: zentraler State inkl. p_*, pending_*, Note-SoT, Scheduler, Latch, Freeze, Reset, RNG
+
+- state.*: INI/SOFT Reset + Save/Load + Versionierung/Migration
+
+- core_process.*: Routing, Commit Boundary, Live Input, Engine Step Loop, Freeze/Latch, Note-SoT Manipulation — keine Early Returns
+
+- engines/*: reine Generatoren — nur Note-On Requests, keine Offs, kein State-Write
+
+
+---
+
+## TEIL 4 — ROUTINGARCHITEKTUR (SEQMODE PRIMÄR · STEPMODE OVERRIDE)
+
+### GM-ROUT-SEQ-001 Seqmode ist primär
+
+* `Seqmode = 0` → THRU (Default)
+* `Seqmode >= 1` →  * `engine_arp.cpp`
+    		2 `engine_random.cpp`
+    		3 `engine_3.cpp`
+    		4 `engine_4.cpp
+    		5 `engine_5.cpp`
+    		6 `engine_6.cpp`
+    		7 `engine_7.cpp`
+    		8 `engine_8.cpp`
+    		9 `engine_9.cpp`
+    		10 `engine_10.cpp`
+   		 11 `engine_11.cpp`
+   	 	12 `engine_12.cpp`
+   		 13 `engine_13.cpp``
+   	 	14 `engine_13.cpp``
+
+**Regel:** Seqmode bestimmt nur die Notenquelle. Keine Note-Kills, kein Reset, keine Parameter-Deaktivierung.
+
+### GM-ROUT-STEP-001 Stepmode ist Override
+
+* `Stepmode = 0` → THRU (Default) → Routing folgt Seqmode
+* `Stepmode = 1` →   step_1.cpp`
+    		2 `step_2.cpp`
+    		3 `step_3.cpp`
+    		4 `step 4.cpp
+    		5 `step_5.cpp`
+
+---
+
+## TEIL 5 — NOTE SINGLE SOURCE OF TRUTH (SoT) / ENGINE VERANTWORTUNG
+
+### GM-NOTE-001 SoT ist einziges Note-Management
+
+SoT verwaltet:
+
+* aktive Noten
+* latched Noten
+* Note-Off Scheduling
+* Freeze-Zustände
+* Panic
+
+### GM-NOTE-002 Note-Off Regeln
+
+Alle Note-Offs entstehen ausschließlich in SoT.
+
+### GM-ENG-001 Engines sind reine Generatoren
+
+Engines dürfen:
+
+* Note-On Requests erzeugen
+* Gate-Längen vorschlagen
+
+Engines dürfen nicht:
+
+* State verändern
+* Latch manipulieren
+* Freeze beeinflussen
+* Reset auslösen
+* Note-Offs direkt senden
+
+---
+
+## TEIL 6 — COMMIT-ARCHITEKTUR (pending_*) (MUSS ENTHALTEN SEIN)
+
+### GM-COM-001 Grundprinzip
+
+Parameteränderungen werden registriert; Wirksamkeit kann commit-gebunden sein.
+
+### GM-COM-002 Datenmodell
+
+* `p_X` = aktiver Wert
+* `pending_X` = vorgemerkter Wert
+* `pending_valid_X` = Flag
+
+### GM-COM-003 Verhalten
+
+* Event setzt `pending_X`, `pending_valid_X=true`
+* Commit-Boundary aktiviert: `p_X = pending_X`, `pending_valid_X=false`
+
+### GM-COM-004 Freeze=PARAMS
+
+Wenn Freeze=PARAMS:
+
+* ignoriert Parameteränderungen inkl. pending_*
+
+### GM-COM-005 SaveAs Relevanz
+
+SaveAs muss `p_*` und `pending_*` inkl. Flags sichern, sonst nicht reproduzierbar.
+
+---
+
+# TEIL 7 — PARAMETER-SPEZIFIKATION 
+
+Okay, lass uns das jetzt einmal **komplett und sauber** machen – mit:
+
+- **Klarem Text‑Header pro Parameter**: immer mit `GM_XXX_Name`
+- **Vollständiger Liste aller GM‑Parameter**
+- **Zu jedem relevanten Parameter: Enum + Runtime‑Logik**
+- **Alles in kopierbaren Blöcken**
+
+Ich halte es kompakt, aber vollständig.
+
+---
+
+## GM‑PARAMETER – GESAMTÜBERSICHT
+
+```text
+GM_001_SeqMode
+GM_002_StepMode
+
+GM_003_Reset
+GM_004_Freeze
+
+GM_005_Latch
+GM_006_LatchClear
+GM_007_StartStop
+GM_008_Rate
+
+GM_009_Swing
+GM_010_Density
+
+GM_011_Par1
+GM_012_Par2
+GM_011_Par3
+GM_012_Par4
+GM_011_Par5
+GM_012_Par6
+GM_011_Par7
+GM_012_Par8
+GM_011_Par9
+GM_012_Par10
+GM_011_Par11
+GM_012_Par12
+GM_012_Par13
+GM_011_Par14
+GM_012_Par15
+GM_011_Par16
+GM_012_Par17
+GM_011_Par18
+GM_012_Par19
+GM_011_Par20
+GM_012_Par21
+GM_011_Par22
+GM_012_Par23
+GM_012_Par24
+
+GM_013_Chord
+GM_014_Scale
+GM_015_Poly
+GM_016_Note
+GM_017_MVoice
+GM_018_MMusical
+GM_019_Octave
+```
+
+```cpp
+enum class GMParamId : uint16_t {
+    GM_001_SeqMode = 1,
+    GM_002_StepMode,
+
+    GM_003_Reset,
+    GM_004_Freeze,
+
+    GM_005_Latch,
+    GM_006_LatchClear,
+    GM_007_StartStop,
+    GM_008_Rate,
+
+    GM_009_Swing,
+    GM_010_Density,
+
+    GM_013_Chord,
+    GM_014_Scale,
+    GM_015_Poly,
+    GM_016_Note,
+    GM_017_MVoice,
+    GM_018_MMusical,
+    GM_019_Octave,
+
+    GM_011_Par1,
+    GM_012_Par2,
+    GM_011_Par3,
+    GM_012_Par4,
+    GM_011_Par5,
+    GM_012_Par6,
+    GM_011_Par7,
+    GM_012_Par8,
+    GM_011_Par9,
+    GM_012_Par10,
+    GM_011_Par11,
+    GM_012_Par12,
+    GM_012_Par13,
+    GM_011_Par14,
+    GM_012_Par15,
+    GM_011_Par16,
+    GM_012_Par17,
+    GM_011_Par18,
+    GM_012_Par19,
+    GM_011_Par20,
+    GM_012_Par21,
+    GM_011_Par22,
+    GM_012_Par23,
+    GM_012_Par24,
+
+    GM_COUNT
+};
+```
+
+---
+
+## GM_001_SeqMode
+
+```cpp
+enum class GMSeqMode : uint8_t {
+    OffL = 0,
+    Thru,
+    Arp,
+    Random,
+    Engine3,
+    Engine4,
+    Engine5,
+    Engine6,
+    Engine7,
+    Engine8,
+    Engine9,
+    Engine10,
+    Engine11,
+    Engine12,
+    Engine13,
+    OffR,
+    Count
+};
+
+static constexpr const char* GMSeqModeNames[] = {
+    "THRU",
+    "ARP",
+    "RANDOM",
+    "ENG3",
+    "ENG4",
+    "ENG5",
+    "ENG6",
+    "ENG7",
+    "ENG8",
+    "ENG9",
+    "ENG10",
+    "ENG11",
+    "ENG12",
+    "ENG13",
+    "Thru
+};
+```
+
+---
+
+## GM_002_StepMode
+
+```cpp
+enum class GMStepMode : uint8_t {
+    Thru,
+    Step1,
+    Step2,
+    Step3,
+    Step4,
+    Step5,
+    Thru
+    
+};
+
+static constexpr const char* GMStepModeNames[] = {
+    "OFF",
+    "THRU",
+    "STEP1",
+    "STEP2",
+    "STEP3",
+    "STEP4",
+    "STEP5",
+    "OFF"
+};
+```
+
+---
+
+## GM_003_Reset
+
+```cpp
+enum class GMReset : uint8_t {
+    OffL = 0,
+    Ini,
+    Soft,
+    OffR,
+    Count
+};
+
+static constexpr const char* GMResetNames[] = {
+    "OFF", "INI", "SOFT", "OFF"
+};
+```
+
+```cpp
+void applyReset(GMReset m, GMReset prev, EngineState& st) {
+    bool edgeIni  = (prev == GMReset::OffL && m == GMReset::Ini);
+    bool edgeSoft = (prev == GMReset::OffL && m == GMReset::Soft);
+
+    if (edgeIni) {
+        st.playhead = 0;
+        st.randomSeed = st.initialSeed;
+        st.phase = 0.0;
+        st.latchedNotes.clear();
+        st.engine->resetHard();
+    }
+
+    if (edgeSoft) {
+        st.playhead = st.playheadOnGrid();
+        st.engine->resetSoft();
+    }
+}
+```
+
+---
+
+## GM_004_Freeze
+
+```cpp
+enum class GMFreeze : uint8_t {
+    OffL = 0,
+    Notes,
+    Lock,
+    Params,
+    OffR,
+    Count
+};
+
+static constexpr const char* GMFreezeNames[] = {
+    "OFF", "NOTES", "LOCK", "PARAMS", "OFF"
+};
+```
+
+```cpp
+void applyFreeze(GMFreeze m, FreezeState& frz, EngineState& st) {
+    switch (m) {
+        case GMFreeze::OffL:
+        case GMFreeze::OffR:
+            frz.freezeNotes  = false;
+            frz.freezeLock   = false;
+            frz.freezeParams = false;
+            return;
+
+        case GMFreeze::Notes:
+            frz.freezeNotes = true;
+            return;
+
+        case GMFreeze::Lock:
+            frz.freezeLock = true;
+            frz.lockedNotes = st.latchedNotes;
+            return;
+
+        case GMFreeze::Params:
+            frz.freezeParams = true;
+            return;
+    }
+}
+```
+
+---
+
+## GM_005_Latch
+
+```cpp
+enum class GMLatch : uint8_t {
+    OffL = 0,
+    Hold,
+    Toggle,
+    Stack,
+    Chord,
+    OffR,
+    Count
+};
+
+static constexpr const char* GMLatchNames[] = {
+    "OFF", "HOLD", "TOGGLE", "STACK", "CHORD", "OFF"
+};
+```
+
+```cpp
+void applyLatchNoteOn(GMLatch m, LatchState& ls, int note) {
+    switch (m) {
+        case GMLatch::OffL:
+        case GMLatch::OffR:
+            return;
+
+        case GMLatch::Hold:
+            ls.latched.clear();
+            ls.latched.push_back(note);
+            return;
+
+        case GMLatch::Toggle:
+            if (ls.isLatched(note))
+                ls.latched.erase(std::remove(ls.latched.begin(), ls.latched.end(), note), ls.latched.end());
+            else
+                ls.latched.push_back(note);
+            return;
+
+        case GMLatch::Stack:
+            if (!ls.isLatched(note))
+                ls.latched.push_back(note);
+            return;
+
+        case GMLatch::Chord:
+            ls.latched.push_back(note);
+            return;
+    }
+}
+```
+
+---
+
+## GM_006_LatchClear
+
+```cpp
+enum class GMLatchClear : uint8_t {
+    OffL = 0,
+    Clear,
+    OffR,
+    
+};
+
+static constexpr const char* GMLatchClearNames[] = {
+    "OFF", "CLEAR", "OFF"
+};
+```
+
+```cpp
+void applyLatchClear(LatchState& ls) {
+    ls.latched.clear();
+}
+```
+
+---
+
+## GM_007_StartStop
+
+```cpp
+enum class GMStartStop : uint8_t {
+    Start = 0,
+    Off,
+    Stop,
+   
+};
+
+static constexpr const char* GMStartStopNames[] = {
+    "START", "OFF", "STOP"
+};
+```
+
+```cpp
+void applyStartStop(GMStartStop m, TransportState& ts) {
+    switch (m) {
+        case GMStartStop::Start:
+            ts.running = true;
+            ts.hardStopped = false;
+            return;
+        case GMStartStop::Off:
+            ts.running = false;
+            return;
+        case GMStartStop::Stop:
+            ts.running = false;
+            ts.hardStopped = true;
+            return;
+    }
+}
+```
+
+---
+
+## GM_008_Rate
+
+```cpp
+enum class GMRate : uint8_t {
+    OffL = 0,
+    Div4,
+    Div8,
+    Div16,
+    Div32,
+    Div16T,
+    Div8T,
+    OffR,
+    Count
+};
+
+static constexpr const char* GMRateNames[] = {
+   • 	OFF
+• 	1/2
+• 	1/4
+• 	1/4T
+• 	1/8
+• 	1/8T
+• 	1/8.
+• 	1/16
+• 	1/16T
+• 	1/32
+• 	OFF
+};
+```
+
+---
+
+## GM_009_Swing
+
+```cpp
+double applySwing(double base, bool offbeat, float swing) {
+    if (!offbeat) return base;
+    return base + swing * 0.5;
+}
+```
+
+---
+
+## GM_010_Density
+
+```cpp
+bool allowNoteByDensity(float d, float r) {
+    return r <= d;
+}
+```
+
+---
+
+## GM_013_Chord
+
+```cpp
+enum class GMChord : uint8_t {
+    OffL = 0,
+    Chord,
+    Maj,
+    Min,
+    Sus2,
+    Sus4,
+    Maj7,
+    Min7,
+    Dom7,
+    Dim,
+    Aug,
+    Fifth,
+    Power,
+    Sixth,
+    Min6,
+    OffR,
+    Count
+};
+
+static constexpr const char* GMChordNames[] = {
+    "OFF","Chord","Maj","Min","Sus2","Sus4","Maj7","Min7","Dom7",
+    "Dim","Aug","5th","Pwr","6th","m6","OFF"
+};
+```
+
+```cpp
+std::vector<int> buildChord(GMChord c, int r) {
+    switch (c) {
+        case GMChord::Maj:  return {r,r+4,r+7};
+        case GMChord::Min:  return {r,r+3,r+7};
+        case GMChord::Sus2: return {r,r+2,r+7};
+        case GMChord::Sus4: return {r,r+5,r+7};
+        case GMChord::Maj7: return {r,r+4,r+7,r+11};
+        case GMChord::Min7: return {r,r+3,r+7,r+10};
+        case GMChord::Dom7: return {r,r+4,r+7,r+10};
+        case GMChord::Dim:  return {r,r+3,r+6};
+        case GMChord::Aug:  return {r,r+4,r+8};
+        case GMChord::Fifth:return {r,r+7};
+        case GMChord::Power:return {r,r+7,r+12};
+        case GMChord::Sixth:return {r,r+4,r+7,r+9};
+        case GMChord::Min6: return {r,r+3,r+7,r+9};
+        case GMChord::Chord:return {r};
+        default:            return {};
+    }
+}
+```
+
+---
+
+## GM_014_Scale
+
+```cpp
+enum class GMScale : uint8_t {
+    OffL = 0,
+
+    Auto,
+
+    RootC,
+    RootCs,
+    RootD,
+    RootDs,
+    RootE,
+    RootF,
+    RootFs,
+    RootG,
+    RootGs,
+    RootA,
+    RootAs,
+    RootB,
+
+    Maj,
+    Min,
+    Dor,
+    Mix,
+    Lyd,
+    Phr,
+    Loc,
+
+    OffR,
+    Count
+};
+
+static constexpr const char* GMScaleNames[] = {
+    "OFF",
+
+    "Auto",
+
+    "C",
+    "C#",
+    "D",
+    "D#",
+    "E",
+    "F",
+    "F#",
+    "G",
+    "G#",
+    "A",
+    "A#",
+    "B",
+
+    "Maj",
+    "Min",
+    "Dor",
+    "Mix",
+    "Lyd",
+    "Phr",
+    "Loc",
+
+    "OFF"
+};
+```
+
+```cpp
+int resolveRoot(GMScale s, int lastNote) {
+    if (s == GMScale::Auto)
+        return lastNote % 12;
+
+    if (s >= GMScale::RootC && s <= GMScale::RootB)
+        return static_cast<int>(s) - static_cast<int>(GMScale::RootC);
+
+    return -1;
+}
+
+std::vector<int> getScalePattern(GMScale s) {
+    switch (s) {
+        case GMScale::Maj: return {0,2,4,5,7,9,11};
+        case GMScale::Min: return {0,2,3,5,7,8,10};
+        case GMScale::Dor: return {0,2,3,5,7,9,10};
+        case GMScale::Mix: return {0,2,4,5,7,9,10};
+        case GMScale::Lyd: return {0,2,4,6,7,9,11};
+        case GMScale::Phr: return {0,1,3,5,7,8,10};
+        case GMScale::Loc: return {0,1,3,5,6,8,10};
+        default:           return {};
+    }
+}
+```
+
+---
+
+## GM_015_Poly
+
+```cpp
+enum class GMPoly : uint8_t {
+    OffL = 0,
+    Auto,
+    Mono,
+    Poly,
+    OffR,
+    Count
+};
+
+static constexpr const char* GMPolyNames[] = {
+    "OFF",
+    "Auto",
+    "Mono",
+    "Poly",
+    "OFF"
+};
+```
+
+```cpp
+bool allowNewNote(GMPoly m, int active) {
+    switch (m) {
+        case GMPoly::Mono: return active == 0;
+        case GMPoly::Poly: return true;
+        case GMPoly::Auto: return active < 8;
+        default:           return true;
+    }
+}
+```
+
+---
+
+## GM_016_Note
+
+```cpp
+enum class GMNote : uint8_t {
+    OffL = 0,
+    Auto,
+    Top,
+    Bottom,
+    Smart,
+    OffR,
+    Count
+};
+
+static constexpr const char* GMNoteNames[] = {
+    "OFF",
+    "Auto",
+    "Top",
+    "Bottom",
+    "Smart",
+    "OFF"
+};
+```
+
+```cpp
+int selectNote(GMNote m, const std::vector<int>& held) {
+    if (held.empty()) return -1;
+
+    switch (m) {
+        case GMNote::Top:    return *std::max_element(held.begin(), held.end());
+        case GMNote::Bottom: return *std::min_element(held.begin(), held.end());
+        case GMNote::Smart:  return held[held.size()/2];
+        case GMNote::Auto:   return held.back();
+        default:             return held.back();
+    }
+}
+```
+
+---
+
+## GM_017_MVoice
+
+```cpp
+enum class GMMVoice : uint8_t {
+    OffL = 0,
+    Close,
+    Open,
+    Spread,
+    Drop,
+    OffR,
+    Count
+};
+
+static constexpr const char* GMMVoiceNames[] = {
+    "OFF",
+    "Close",
+    "Open",
+    "Spread",
+    "Drop",
+    "OFF"
+};
+```
+
+```cpp
+std::vector<int> applyMVoice(GMMVoice m, const std::vector<int>& chord) {
+    std::vector<int> out = chord;
+
+    switch (m—
+
+---
+
+## GM_017_MVoice
+
+```cpp
+enum class GMMVoice : uint8_t {
+    OffL = 0,
+    Close,
+    Open,
+    Spread,
+    Drop,
+    OffR,
+    Count
+};
+
+static constexpr const char* GMMVoiceNames[] = {
+    "OFF",
+    "Close",
+    "Open",
+    "Spread",
+    "Drop",
+    "OFF"
+};
+```
+
+```cpp
+std::vector<int> applyMVoice(GMMVoice m, const std::vector<int>& chord) {
+    std::vector<int> out = chord;
+
+    switch (m) {
+        case GMMVoice::Close:
+            return out;
+
+        case GMMVoice::Open:
+            for (size_t i = 1; i < out.size(); ++i)
+                out[i] += 12;
+            return out;
+
+        case GMMVoice::Spread:
+            for (size_t i = 0; i < out.size(); ++i)
+                out[i] += (i % 2 ? 12 : 0);
+            return out;
+
+        case GMMVoice::Drop:
+            if (out.size() > 1)
+                out[1] -= 12;
+            return out;
+
+        case GMMVoice::OffL:
+        case GMMVoice::OffR:
+        default:
+            return chord;
+    }
+}
+```
+
+---
+
+## GM_018_MMusical
+
+```cpp
+enum class GMMMusical : uint8_t {
+    OffL = 0,
+    Stable,
+    Musical,
+    Wild,
+    OffR,
+    Count
+};
+
+static constexpr const char* GMMMusicalNames[] = {
+    "OFF",
+    "Stable",
+    "Musical",
+    "Wild",
+    "OFF"
+};
+```
+
+```cpp
+float transformDensity(GMMMusical m, float density, float r) {
+    switch (m) {
+        case GMMMusical::Stable:
+            return density;
+
+        case GMMMusical::Musical:
+            return (r < 0.5f) ? density : density * 0.7f;
+
+        case GMMMusical::Wild:
+            return density * (0.3f + r * 0.7f);
+
+        case GMMMusical::OffL:
+        case GMMMusical::OffR:
+        default:
+            return density;
+    }
+}
+```
+
+---
+
+## GM_019_Octave
+
+```cpp
+enum class GMOctave : uint8_t {
+    OffL = 0,
+    Minus2,
+    Minus1,
+    Zero,
+    Plus1,
+    Plus2,
+    OffR,
+    Count
+};
+
+static constexpr const char* GMOctaveNames[] = {
+    "OFF",
+    "-2",
+    "-1",
+    "0",
+    "+1",
+    "+2",
+    "OFF"
+};
+```
+
+```cpp
+int applyOctave(GMOctave m, int note) {
+    switch (m) {
+        case GMOctave::Minus2: return note - 24;
+        case GMOctave::Minus1: return note - 12;
+        case GMOctave::Plus1:  return note + 12;
+        case GMOctave::Plus2:  return note + 24;
+        case GMOctave::Zero:
+        case GMOctave::OffL:
+        case GMOctave::OffR:
+        default:
+            return note;
+    }
+}
+```
+
+# TEIL 8 
+
+- Es gibt **zwei Engine‑Familien**:
+  - **SeqEngine** (gesteuert durch `GM_001_SeqMode`)
+  - **StepEngine** (gesteuert durch `GM_002_StepMode`)
+- Beide implementieren dasselbe **EngineBase‑Interface**.
+- Alle GM‑Parameter wirken **nur** über dieses Interface auf die Engines.
+- Die eigentlichen Algorithmen (Arp, Random, Engine3–13, Step1–5) sind **nicht Teil dieser Spec**, sondern konkrete Implementierungen von `EngineBase`.
+
+---
+
+## 2.1 EngineBase (Pflichtmethoden)
+
+### 2.1.1 Interface
+
+```cpp
+struct EngineInputEvent;
+struct EngineOutputEvent;
+struct EngineTimingInfo;
+
+class EngineBase {
+public:
+    virtual ~EngineBase() = default;
+
+    // Lifecycle
+    virtual void init() = 0;
+    virtual void resetHard() = 0;
+    virtual void resetSoft() = 0;
+
+    // Host-Timing
+    virtual void processClockTick(const EngineTimingInfo& timing) = 0;
+
+    // Step- und Note-Verarbeitung
+    virtual void processStep() = 0;
+    virtual void processNoteInput(const EngineInputEvent& ev) = 0;
+
+    // Output sammeln
+    virtual void generateOutputEvents(std::vector<EngineOutputEvent>& out) = 0;
+
+    // Generische Parameter-Schnittstelle
+    virtual void setParameter(GMParamId id, float value) = 0;
+
+    // Convenience-Setter (Host kann direkt aufrufen, muss aber nicht)
+    virtual void setRate(float rateNorm) = 0;        // 0..1, gemappt auf GMRate
+    virtual void setSwing(float swingNorm) = 0;      // 0..1
+    virtual void setDensity(float densityNorm) = 0;  // 0..1
+    virtual void setScale(GMScale scale) = 0;
+    virtual void setChord(GMChord chord) = 0;
+    virtual void setPoly(GMPoly poly) = 0;
+    virtual void setNote(GMNote noteMode) = 0;
+    virtual void setMVoice(GMMVoice mv) = 0;
+    virtual void setMMusical(GMMMusical mm) = 0;
+    virtual void setOctave(GMOctave oct) = 0;
+};
+```
+
+### 2.1.2 Semantik der Methoden
+
+- `init()`
+  - Wird einmal beim Erzeugen der Engine aufgerufen.
+  - Initialisiert internen Zustand, Seeds, Puffer.
+- `resetHard()`
+  - Vollständiger Reset:
+    - Playhead = 0
+    - Phase = 0
+    - RandomSeed = InitialSeed
+    - Alle internen Pattern/States zurückgesetzt.
+- `resetSoft()`
+  - Sanfte Re‑Synchronisation:
+    - Playhead auf Grid (z.B. nächster Step)
+    - Pattern bleibt erhalten
+    - RandomSeed bleibt erhalten
+- `processClockTick(timing)`
+  - Wird pro Host‑Tick / Audio‑Block / PPQ‑Tick aufgerufen.
+  - Aktualisiert interne Phase, Playhead, Scheduling.
+- `processStep()`
+  - Wird aufgerufen, wenn ein logischer Step erreicht ist (abhängig von Rate/Clock).
+  - Engine entscheidet, ob neue Noten generiert werden.
+- `processNoteInput(ev)`
+  - Verarbeitet eingehende Note‑On/Off (inkl. Latch/Freeze/Scale/Chord‑Kontext).
+- `generateOutputEvents(out)`
+  - Schreibt alle in diesem Zyklus erzeugten Events in `out`.
+  - Darf keine Events behalten, die nicht explizit für spätere Ticks geplant sind.
+- `setParameter(GMParamId id, float value)`
+  - Zentrale Parametrisierung.
+  - Host ruft diese Methode bei jeder GM‑Parameteränderung auf.
+  - Engine mappt `id` auf interne Felder / Enums.
+- Die Convenience‑Setter (`setRate`, `setSwing`, …) sind nur syntaktischer Zucker:
+  - Entweder Host ruft nur `setParameter(...)` auf
+  - Oder er nutzt zusätzlich die Convenience‑Methoden
+
+---
+
+## 2.2 EngineState
+
+Jede Engine verwaltet einen eigenen `EngineState`.  
+Der Host muss ihn nicht kennen, aber die Struktur ist hier definiert, damit Implementierungen konsistent bleiben.
+
+```cpp
+struct EngineTimingInfo {
+    double sampleRate;      // Hz
+    double bpm;             // Beats per minute
+    double ppqPosition;     // Host-PPQ
+    double ppqPerBar;       // z.B. 4.0
+    double secondsPerTick;  // Host-Tick-Dauer
+};
+
+struct EngineState {
+    // Zeit / Position
+    int    playheadStep = 0;   // logischer Step-Index
+    double phase       = 0.0;  // 0..1 innerhalb eines Steps
+    uint32_t randomSeed = 0;   // aktueller Seed
+
+    // Noten-Zustände
+    std::vector<int> latchedNotes;   // durch Latch gehaltene Noten
+    std::vector<int> frozenNotes;    // durch Freeze gesperrte Noten
+    std::vector<int> lockedNotes;    // durch Freeze/Lock fixierte Noten
+
+    std::vector<int> lastInputNotes;  // zuletzt empfangene Noten
+    std::vector<int> lastOutputNotes; // zuletzt ausgegebene Noten
+
+    // Timing
+    EngineTimingInfo timing;
+};
+```
+
+---
+
+## 2.3 EngineInput
+
+### 2.3.1 Eingangs‑Events
+
+```cpp
+enum class EngineInputType : uint8_t {
+    NoteOn,
+    NoteOff,
+    Clock,      // optional, wenn Clock als Event modelliert wird
+    StepTrigger // optional, wenn Steps als Event modelliert werden
+};
+
+struct EngineInputEvent {
+    EngineInputType type;
+    int note;          // für NoteOn/NoteOff
+    int velocity;      // 0..127, nur für NoteOn relevant
+    double time;       // Zeit in Sekunden oder Samples relativ zum aktuellen Block
+};
+```
+
+### 2.3.2 Quellen
+
+- **Clock**
+  - Entweder als `EngineTimingInfo` in `processClockTick()`
+  - Oder zusätzlich als `EngineInputEvent` mit `type = Clock`
+- **Note‑On/Off**
+  - Kommen direkt vom Host / MIDI‑Input
+  - Werden 1:1 in `EngineInputEvent` übersetzt
+- **GM‑Parameter**
+  - Kommen über `setParameter(GMParamId, value)`
+- **Step‑Events**
+  - Können entweder:
+    - vom Host als `StepTrigger` kommen  
+    - oder intern aus `processClockTick()` abgeleitet werden
+
+---
+
+## 2.4 EngineOutput
+
+```cpp
+enum class EngineOutputType : uint8_t {
+    NoteOn,
+    NoteOff,
+    CC,
+    Timing
+};
+
+struct EngineOutputEvent {
+    EngineOutputType type;
+    int note;        // für NoteOn/Off
+    int velocity;    // für NoteOn
+    int ccNumber;    // für CC
+    int ccValue;     // für CC
+    double time;     // Zeit relativ zum aktuellen Block
+};
+```
+
+- **NoteOn**
+  - `type = NoteOn`, `note`, `velocity`, `time`
+- **NoteOff**
+  - `type = NoteOff`, `note`, `time`
+- **CC**
+  - `type = CC`, `ccNumber`, `ccValue`, `time`
+- **Timing**
+  - `type = Timing`, `time` (z.B. Marker, Sync‑Events)
+
+Der Host ruft pro Audio‑Block:
+
+1. `processClockTick(timing)`
+2. `processStep()` (falls Step‑Grenze erreicht)
+3. `generateOutputEvents(out)`
+
+und spielt die Events dann im Host‑Kontext ab.
+
+---
+
+## 2.5 Engine‑Runtime‑Regeln (GM‑Logik übertragen)
+
+Hier wird die bereits definierte GM‑Logik auf das Engine‑Verhalten gemappt.
+
+### 2.5.1 Rate (GM_008_Rate)
+
+- GMRate‑Enum definiert die musikalische Division.
+- Engine berechnet daraus die Step‑Dauer in Sekunden oder PPQ.
+
+Beispiel:
+
+```cpp
+double computeStepDuration(GMRate rate, const EngineTimingInfo& t) {
+    double beatDur = 60.0 / t.bpm;
+    switch (rate) {
+        case GMRate::Div4:  return beatDur;
+        case GMRate::Div8:  return beatDur * 0.5;
+        case GMRate::Div16: return beatDur * 0.25;
+        case GMRate::Div32: return beatDur * 0.125;
+        case GMRate::Div16T:return beatDur * (1.0/6.0);
+        case GMRate::Div8T: return beatDur * (1.0/3.0);
+        default:            return beatDur; // Fallback
+    }
+}
+```
+
+Engine nutzt diese Dauer, um `processStep()` zu triggern.
+
+---
+
+### 2.5.2 Swing (GM_009_Swing)
+
+- Swing wird nur auf Offbeats angewendet.
+- Engine entscheidet, ob ein Step Offbeat ist (z.B. jeder zweite Step).
+
+```cpp
+double applySwingToTime(double baseTime, bool isOffbeat, float swing) {
+    if (!isOffbeat) return baseTime;
+    return baseTime + swing * 0.5; // max 50% Verzögerung
+}
+```
+
+---
+
+### 2.5.3 Density (GM_010_Density)
+
+- Density ist ein probabilistischer Filter für Note‑Erzeugung.
+
+```cpp
+bool allowNoteByDensity(float density, float random01) {
+    return random01 <= density;
+}
+```
+
+Engine ruft das auf, bevor sie eine Note erzeugt.
+
+---
+
+### 2.5.4 Scale (GM_014_Scale)
+
+- Root wird aus `GMScale` + ggf. letzter Note bestimmt.
+- Pattern definiert die erlaubten Intervalle.
+
+```cpp
+int resolveRoot(GMScale s, int lastNote) {
+    if (s == GMScale::Auto)
+        return lastNote % 12;
+    if (s >= GMScale::RootC && s <= GMScale::RootB)
+        return static_cast<int>(s) - static_cast<int>(GMScale::RootC);
+    return -1;
+}
+
+std::vector<int> getScalePattern(GMScale s) {
+    switch (s) {
+        case GMScale::Maj: return {0,2,4,5,7,9,11};
+        case GMScale::Min: return {0,2,3,5,7,8,10};
+        case GMScale::Dor: return {0,2,3,5,7,9,10};
+        case GMScale::Mix: return {0,2,4,5,7,9,10};
+        case GMScale::Lyd: return {0,2,4,6,7,9,11};
+        case GMScale::Phr: return {0,1,3,5,7,8,10};
+        case GMScale::Loc: return {0,1,3,5,6,8,10};
+        default:           return {};
+    }
+}
+```
+
+Engine quantisiert generierte Noten auf diese Skala.
+
+---
+
+### 2.5.5 Chord (GM_013_Chord)
+
+- Chord expandiert eine Root‑Note zu mehreren Noten.
+
+```cpp
+std::vector<int> buildChord(GMChord c, int r) {
+    switch (c) {
+        case GMChord::Maj:  return {r,r+4,r+7};
+        case GMChord::Min:  return {r,r+3,r+7};
+        case GMChord::Sus2: return {r,r+2,r+7};
+        case GMChord::Sus4: return {r,r+5,r+7};
+        case GMChord::Maj7: return {r,r+4,r+7,r+11};
+        case GMChord::Min7: return {r,r+3,r+7,r+10};
+        case GMChord::Dom7: return {r,r+4,r+7,r+10};
+        case GMChord::Dim:  return {r,r+3,r+6};
+        case GMChord::Aug:  return {r,r+4,r+8};
+        case GMChord::Fifth:return {r,r+7};
+        case GMChord::Power:return {r,r+7,r+12};
+        case GMChord::Sixth:return {r,r+4,r+7,r+9};
+        case GMChord::Min6: return {r,r+3,r+7,r+9};
+        case GMChord::Chord:return {r};
+        default:            return {};
+    }
+}
+```
+
+Engine ruft das auf, wenn sie aus einer „logischen“ Note einen Akkord machen soll.
+
+---
+
+### 2.5.6 Poly (GM_015_Poly) & Note (GM_016_Note)
+
+```cpp
+bool allowNewNote(GMPoly m, int active) {
+    switch (m) {
+        case GMPoly::Mono: return active == 0;
+        case GMPoly::Poly: return true;
+        case GMPoly::Auto: return active < 8;
+        default:           return true;
+    }
+}
+
+int selectNote(GMNote m, const std::vector<int>& held) {
+    if (held.empty()) return -1;
+    switch (m) {
+        case GMNote::Top:    return *std::max_element(held.begin(), held.end());
+        case GMNote::Bottom: return *std::min_element(held.begin(), held.end());
+        case GMNote::Smart:  return held[held.size()/2];
+        case GMNote::Auto:   return held.back();
+        default:             return held.back();
+    }
+}
+```
+
+Engine nutzt `allowNewNote` vor Note‑Erzeugung und `selectNote` bei Mehrfach‑Input.
+
+---
+
+### 2.5.7 MVoice (GM_017_MVoice) & MMusical (GM_018_MMusical)
+
+```cpp
+std::vector<int> applyMVoice(GMMVoice m, const std::vector<int>& chord) {
+    std::vector<int> out = chord;
+    switch (m) {
+        case GMMVoice::Open:
+            for (size_t i=1;i<out.size();++i) out[i]+=12;
+            return out;
+        case GMMVoice::Spread:
+            for (size_t i=0;i<out.size();++i) out[i]+= (i%2?12:0);
+            return out;
+        case GMMVoice::Drop:
+            if (out.size()>1) out[1]-=12;
+            return out;
+        default:
+            return chord;
+    }
+}
+
+float transformDensity(GMMMusical m, float d, float r) {
+    switch (m) {
+        case GMMMusical::Stable:  return d;
+        case GMMMusical::Musical: return (r<0.5f)?d:d*0.7f;
+        case GMMMusical::Wild:    return d*(0.3f+r*0.7f);
+        default:                  return d;
+    }
+}
+```
+
+Engine ruft `applyMVoice` nach Chord‑Erzeugung auf, `transformDensity` vor Density‑Filter.
+
+---
+
+### 2.5.8 Octave (GM_019_Octave)
+
+```cpp
+int applyOctave(GMOctave m, int note) {
+    switch (m) {
+        case GMOctave::Minus2: return note - 24;
+        case GMOctave::Minus1: return note - 12;
+        case GMOctave::Plus1:  return note + 12;
+        case GMOctave::Plus2:  return note + 24;
+        default:               return note;
+    }
+}
+```
+
+Engine ruft das als letzten Pitch‑Transformationsschritt auf.
+
+---
+
+### 2.5.9 Reset / Freeze / Latch (GM_003, GM_004, GM_005/006)
+
+- **Reset**:
+  - Host setzt GM_003, Engine reagiert mit `resetHard()` oder `resetSoft()`.
+- **Freeze**:
+  - Engine respektiert `freezeNotes`, `freezeParams`, `lockedNotes` im `EngineState`.
+- **Latch**:
+  - Latch‑Logik läuft im Host/Frontend, Engine bekommt bereits „gelatchte“ Note‑Input‑Events oder liest `latchedNotes`.
+
+---
+
+### 2.5.10 Scheduling
+
+- `processClockTick()`:
+  - Aktualisiert Phase und prüft, ob ein neuer Step fällig ist.
+- Wenn Step fällig:
+  - `processStep()`
+- Danach:
+  - `generateOutputEvents(out)`
+
+Alle Zeitangaben in `EngineOutputEvent.time` sind relativ zum aktuellen Block.
+
+---
+
+## 2.6 Engine‑Responsibilities
+
+Jede Engine‑Implementierung MUSS folgende Regeln einhalten:
+
+- **Deterministische Ausgabe**
+  - Bei gleichen Inputs (Clock, GM‑Parameter, Note‑Events) muss die Engine immer dieselben Outputs erzeugen.
+- **Keine Latenz**
+  - Engine darf keine zusätzliche, nicht dokumentierte Latenz einführen.
+  - Wenn Lookahead nötig ist, muss er im Scheduling klar definiert sein.
+- **Keine Race‑Conditions**
+  - Engine darf keine globalen Stati teilen, die nicht synchronisiert sind.
+  - Alle Zustände sind pro Engine‑Instanz gekapselt.
+- **Keine Parameter‑Seiteneffekte**
+  - Änderung eines GM‑Parameters darf nur die dokumentierten Bereiche beeinflussen.
+  - Keine versteckten Cross‑Couplings.
+- **Klare Commit‑Grenzen**
+  - Pro Audio‑Block:
+    - `processClockTick()`
+    - `processStep()` (optional)
+    - `processNoteInput()` (für alle eingehenden Notes)
+    - `generateOutputEvents()`
+  - Danach gilt der Zustand als „committed“.
+
+
+---
+
+# TEIL 9 — SAVE AS FUNKTIONALITÄT (GEGENCHECK, KLAR GEWÄHRLEISTET)
+
+## GM-SAVE-001 SaveAs muss speichern
+
+* alle Parameterzustände (alle GM-PMETA-003..020 Werte)
+* alle pending States (pending_*), sofern Commit-System existiert
+* Engine-interne Zustände
+* RNG Seed / RNG State
+* Latch-Zustände
+* Freeze-Zustände
+* Scheduler-Zustände
+
+## GM-SAVE-002 Nach Reload (Reproduzierbarkeit)
+
+Nach Reload muss:
+
+* identisches Verhalten entstehen
+* keine implizite Neuinitialisierung erfolgen
+* kein Seed-Reset erfolgen
+
+
+Verfeinerungen und Klärung von offenen Fragen
+
+Gut.
+Hier ist **die saubere, vollständige Zusammenfassung aller Entscheidungen**, **aller aufgelösten Inkonsistenzen** und **aller explizit geklärten offenen Punkte**, **briefing-konform**, **ohne neue Annahmen**.
+Das ist der **gemeinsame Stand**, den **Code-Bot und Check-Bot** ab jetzt als **fixe Grundlage** verwenden.
+
+---
+
+
+
+## 0. Grundsatzentscheidungen (Meta-Ebene)
+
+1. **Briefing.txt ist die einzige Source of Truth**
+
+   * Vor **jeder** Architektur- oder Implementationsaussage wird das Briefing gelesen.
+   * Keine Ergänzungen, keine stillen Annahmen, keine „praktischen Abkürzungen“.
+
+2. **Legacy ist nur Absprungpunkt**
+
+   * Legacy-Code erklärt den Ist-Zustand, **bindet aber nicht** den Zielzustand.
+   * Zielstruktur und Zielsemantik werden **aktiv neu definiert**, nicht konserviert.
+
+3. **Projekt war initial nicht sauber strukturiert → Neustart auf Architektur-Ebene**
+
+   * Keine weiteren Code-Patches, bevor:
+
+     * Master-Spec
+     * Modulliste
+     * Arbeitsreihenfolge
+       sauber definiert sind.
+
+---
+
+## 1. Freeze-System (vollständig geklärt)
+
+### Freeze-Modi (3, orthogonal, keine Überlappung)
+
+1. **Freeze = NOTES**
+
+   * Friert **nur die Note-Emission** (Output-Stage).
+   * Interne Pipelines laufen weiter.
+   * **Unfreeze-Regel:** Hard Reconcile
+     → alle gefrorenen Notes erhalten Note-Off, keine Rekonstruktion.
+
+2. **Freeze = LOCK**
+
+   * Friert **harmonische Basis** (`lockedNotes`).
+   * Latch arbeitet weiter, beeinflusst Basis aber nicht.
+
+3. **Freeze = PARAMS**
+
+   * Friert **Commit/Parameter-Verhalten**.
+   * Parameter-Events werden **verworfen**, nicht gepuffert.
+   * `pending_*` bleibt unverändert.
+
+➡️ **Freeze darf niemals:**
+
+* implizite Resets auslösen
+* Engine-State verändern
+* Rate/Timing beeinflussen
+
+---
+
+## 2. Commit-System (vollständig geklärt)
+
+1. **Commit-Architektur**
+
+   * `pending_*`, `pending_valid_*`, `p_*` sind Pflicht.
+   * Commit erfolgt **nur an definierten Boundaries** (Step, Bar).
+
+2. **Commit-Klassen**
+
+   * **Bar-Commit:** Chord, Scale
+   * **Step-Commit:** alle anderen Parameter
+
+3. **Commit-Ort**
+
+   * **Commit-Logik lebt ausschließlich in `core_process`**
+   * `params.*` enthält **keine Commit-Information**
+   * `plugin_state` hält nur Daten, keine Entscheidungen
+
+---
+
+## 3. Gatekeeper-Logik (Seq / Step) – geklärt
+
+1. **SeqMode**
+
+   * Primärer Performance-Gatekeeper
+   * `0 = THRU`
+   * `>=1` aktiviert Seq-Engine
+
+2. **StepMode**
+
+   * Sekundärer Gatekeeper
+   * `0 = THRU` → SeqMode-Regeln gelten
+   * `>=1` → SeqMode wird THRU gesetzt, StepMode übernimmt
+
+3. **Wichtig**
+
+   * Wechsel verursacht **keine Note-Kills**
+   * Kein impliziter Reset
+   * Keine Engine-Deaktivierung
+
+---
+
+## 4. Parameter-Display-Regeln (gekärt)
+
+**Display-Regel B1 (final):**
+
+* **SeqMode:**
+  `0` → Display zeigt **THRU**
+* **StepMode:**
+  `0` → Display zeigt **THRU**
+* **Alle anderen Parameter:**
+  `0` bleibt **OFF** oder numerisch (keine THRU-Semantik)
+
+---
+
+## 5. Parameter-System (Zielzustand geklärt)
+
+### Neue Parameter dürfen eingeführt werden
+
+* Legacy-IDs sind **nicht bindend**
+* Struktur wird **neu aufgebaut**
+
+### Platzhalter-Parameter
+
+* **Par1 … Par24**
+* Labels: **„Par 1“, „Par 2“, … „Par 24“**
+* Zweck: zukünftige Erweiterung
+* Sind **echte Parameter**, keine Dummies
+
+*(Meta-Details wie Range/Default werden im Parameter-Modul festgelegt, nicht aus Legacy geraten.)*
+
+---
+
+## 7. Arbeitsorganisation (pragmatisch, nicht kleinteilig)
+
+1. **Ein Work-Package = ein Architektur-Block**
+
+   * darf mehrere Dateien enthalten
+   * wird als Ganzes an Code-Bot übergeben
+
+2. **Code-Bot bekommt immer:**
+
+   * Modul-ID
+   * Zweck
+   * Zielzustand
+   * Legacy-Umgang
+   * Constraints
+   * Datei-Scope
+
+3. **Check-Bot prüft nur gegen:**
+
+   * Briefing.txt
+   * Modul-Spec
+   * Entscheidungsliste (dieses Dokument)
+
+---
+
+## 8. Aufgelöste Inkonsistenzen (explizit)
+
+| Thema                              | Status                         |
+| ---------------------------------- | ------------------------------ |
+| Legacy-Parameter vs. Zielparameter | Zielparameter dürfen abweichen |
+| Freeze-Unfreeze-Verhalten          | Hard Reconcile                 |
+| pending_* Buffering bei Freeze     | Verworfen                      |
+| Commit-Meta in params              | Verboten                       |
+| Engine-Note-Offs                   | Verboten                       |
+| Seq/Step Wechsel killt Notes       | Verboten                       |
+| Par-Parameter nur Platzhalter      | Nein, echte Parameter          |
+| Projekt in kleine Patches zerlegt  | Nein, Work-Packages            |
+
+
+
+Die Projektstruktur
+
+src/
+├─ main.cpp                  # CLAP Entry (Factory)
+├─ plugin_instance.h         # CLAP callbacks, Forwarding only
+├─ plugin_instance.cpp
+│
+├─ params/
+│   ├─ params.h              # GMParamId, Enums, Meta
+│   └─ params.cpp            # Defaults, Ranges, Display/Text
+│
+├─ state/
+│   ├─ plugin_state.h        # Runtime SoT (p_*, pending_*, Note-SoT)
+│   ├─ state.h               # Persistence API
+│   └─ state.cpp             # Save/Load, Versioning
+│
+├─ core/
+│   ├─ core_process.h        # Prozess-API
+│   └─ core_process.cpp      # Routing, Commit, Freeze, SoT-Control
+│
+├─ engines/
+│   ├─ engine_base.h         # Engine Interface + Timing structs
+│   ├─ engine_registry.h     # Engine Auswahl
+│   └─ engine_registry.cpp
+│
+│   ├─ seq/                  # SEQ-Engine-Family (viele Dateien)
+│   │   ├─ seq_engine_arp.cpp
+│   │   ├─ seq_engine_random.cpp
+│   │   ├─ seq_engine_01.cpp
+│   │   ├─ seq_engine_02.cpp
+│   │   ├─ ...
+│   │   └─ seq_engine_13.cpp
+│   │
+│   └─ step/                 # STEP-Engine-Family
+│       ├─ step_engine_01.cpp
+│       ├─ step_engine_02.cpp
+│       ├─ ...
+│       └─ step_engine_05.cpp
+│
+├─ util/                     # Nur explizit erlaubte Hilfen
+│   ├─ fixed_ringbuffer.h    # deterministisch, no alloc
+│   ├─ fixed_vector.h
+│   └─ math_utils.h
+│
+└─ legacy/                   # optional, read-only Snapshot (src0)
+
+
+
+Die Interdependezen
+
+params/
+  ↓
+state/ (nutzt Param-IDs)
+  ↓
+core/ (liest State, setzt Commit, ruft Engines)
+  ↓
+engines/ (werden nur gesteuert, erzeugen Requests)
+  ↓
+core/ → Note-SoT → Host
+
+plugin_instance
+  → core_process
+  → state save/load
+  → params meta
+
+
+
+Zusatzinfos
+Unten ist das **vollständige, finale, briefing-konforme Master-Template**, so wie es **für euren Zweck zwingend notwendig ist**:
+ein **Architektur- und Implementierungs-Briefing**, das einen **Code-Bot vollständig determiniert**, **ohne Legacy zu übergeben**, **ohne neue Artefakte**, **ohne Phantom-Spielraum**.
+
+Das Template ist **inline**, **einzeln pro Modul**, **kopierbar** und **abschließend**.
+Es enthält **alle Ebenen**, die euch bisher gefehlt haben.
+
+---
+
+# 📐 MASTER-BRIEFING-TEMPLATE
+
+*(verbindlich für alle Module GM-MOD-xxx)*
+
+---
+
+## 0. META / IDENTITÄT (Pflicht)
+
+```text
+MODULE: <GM-MOD-XXX> — <Modulname>
+SCOPE: <exakte Datei oder Dateien>
+STATUS: DRAFT | LOCKED
+```
+
+**Regeln**
+
+* Dieses Modul darf **ausschließlich** innerhalb des angegebenen Scopes wirken
+* Es darf **keine impliziten Abhängigkeiten** geben
+* Alles, was hier nicht erlaubt ist, ist verboten
+
+---
+
+## 1. ARCHITEKTURROLLE (Pflicht)
+
+```text
+ROLLE:
+- <Was ist die Verantwortung dieses Moduls?>
+
+NICHT ROLLE:
+- <Was gehört explizit nicht hierher?>
+```
+
+**Beispiel**
+
+```text
+ROLLE:
+- CLAP Entry, Factory, Descriptor
+
+NICHT ROLLE:
+- Plugin Lifecycle
+- Extensions
+- Runtime-Logik
+```
+
+---
+
+## 2. ZULÄSSIGE INHALTE (Pflicht)
+
+```text
+DARF ENTHALTEN:
+- <konkrete Code-Artefakte>
+
+DARF NICHT ENTHALTEN:
+- <konkrete Code-Artefakte>
+```
+
+➡️ Dieser Block ist **harte Schranke** gegen Legacy-Leakage.
+
+---
+
+## 3. CLAP / BITWIG INTEGRATIONSFAKTEN (Pflicht – neu)
+
+> **Dieser Block verhindert 90 % der bisherigen Fehler.**
+
+```text
+CLAP_INTEGRATION:
+
+EXPORT_DECORATION:
+- <z.B. extern "C" __declspec(dllexport)>
+
+CLAP_VERSION_TOKEN:
+- <z.B. CLAP_VERSION_INIT>
+
+STRUCT_INIT_STYLE:
+- LEGACY_COMPAT | CXX20_DESIGNATED
+
+FACTORY_EXPORT_FORM:
+- clap_entry only | clap_entry + clap_get_factory
+
+PLUGIN_COUNT:
+- <konkrete Zahl>
+
+FACTORY_ID:
+- <z.B. CLAP_PLUGIN_FACTORY_ID>
+```
+
+❗ Ohne diesen Block **muss** ein Bot raten.
+
+---
+
+## 4. INCLUDES (Pflicht, exakt)
+
+```text
+ERLAUBTE INCLUDES (exakt, wörtlich):
+- "<include 1>"
+- "<include 2>"
+
+VERBOTENE INCLUDES:
+- <alles andere>
+```
+
+**Regeln**
+
+* Keine transitive Annahmen
+* Kein platform-spezifischer Include ohne explizite Freigabe
+
+---
+
+## 5. SYMBOLNAMEN-MAP (Pflicht, anti-Phantom)
+
+> **Alle Symbole, die im Code vorkommen, müssen hier stehen.**
+
+```text
+SYMBOL_MAP:
+- <SYMBOL_ID> → <exakter C/C++ Identifier oder "kein Identifier">
+```
+
+**Beispiel**
+
+```text
+SYM_FEATURES_ARRAY        → kFeatures
+SYM_PLUGIN_DESCRIPTOR    → g_desc
+SYM_FACTORY_STRUCT       → g_factory
+SYM_ENTRY_GET_FACTORY    → entry_get_factory
+SYM_CLAP_ENTRY_EXPORT    → clap_entry
+SYM_MAIN_FILE            → (kein Identifier)
+```
+
+❌ Kein freies Benennen
+❌ Kein stilles Umbenennen
+
+---
+
+## 6. KONSTANTEN & STRINGS (Pflicht)
+
+```text
+KONSTANTEN:
+- <NAME> = <WERT>
+```
+
+**Beispiel**
+
+```text
+PLUGIN_ID          = "com.thombarath.genmachine"
+PLUGIN_NAME        = "GenMachine"
+PLUGIN_VENDOR      = "Thom (local)"
+PLUGIN_VERSION     = "0.4"
+PLUGIN_DESCRIPTION = "GenMachine: generative MIDI instrument (Arp/Random test)."
+PLUGIN_URL         = ""
+```
+
+**Regeln**
+
+* Leerstring (`""`) ist eine **bewusste Entscheidung**
+* Keine Defaults
+* Keine impliziten Werte
+
+---
+
+## 7. FEATURE / CAPABILITY SETS (falls relevant)
+
+```text
+FEATURES:
+- CLAP_PLUGIN_FEATURE_INSTRUMENT
+- CLAP_PLUGIN_FEATURE_NOTE_EFFECT
+- CLAP_PLUGIN_FEATURE_UTILITY
+```
+
+➡️ Reihenfolge & Vollständigkeit zählen.
+
+---
+
+## 8. EDGE / GUARD-REGELN (Pflicht, deterministisch)
+
+```text
+EDGE_RULES:
+- WENN <konkrete Bedingung> → DANN <konkrete Aktion>
+```
+
+**Beispiel**
+
+```text
+WENN factory_id == nullptr → return nullptr
+WENN index >= PLUGIN_COUNT → return nullptr
+WENN !clap_version_is_compatible(host->clap_version) → return nullptr
+```
+
+❌ Keine Wörter wie „invalid“, „fehlerhaft“, „unerlaubt“
+❌ Jede Regel muss 1:1 implementierbar sein
+
+---
+
+## 9. CROSS-MODULE CALLS (falls zutreffend)
+
+```text
+CROSS_CALLS:
+- Ziel: <Datei>
+  Signatur: <exakte Funktionssignatur>
+  Richtung: call-only | call+ownership
+```
+
+❌ Keine Implementierung hier
+❌ Keine Annahmen über Parameter
+
+---
+
+## 10. LEGACY-BEZUG (intern, optional)
+
+```text
+LEGACY_ROLE:
+- Legacy wurde als Referenz für Integrationsdetails genutzt
+- Legacy ist kein Input für Implementierung
+- Keine Codeübernahme
+```
+
+➡️ Dient **nur** zur Begründung von Entscheidungen.
+
+---
+
+## 11. AUSSCHLUSSLISTE (Pflicht)
+
+```text
+EXPLIZIT AUSGESCHLOSSEN:
+- <Extensions>
+- <Lifecycle>
+- <Runtime>
+- <Debug>
+```
+
+➡️ Dieser Block schützt vor „aus Versehen reinrutschen“.
+
+---
+
+## 12. CODE-BOT-KONTRAKT (Pflicht)
+
+```text
+CODE-BOT-REGELN:
+- Implementiere ausschließlich dieses Briefing
+- Triff keine Annahmen
+- Ergänze nichts
+- Wenn Information fehlt → STOP, kein Code
+- Output: nur Code, nur Scope-Datei
+```
+
+---
+
+## 13. LOCK-KRITERIEN
+
+Ein Modul gilt als **LOCKED**, wenn:
+
+* alle 13 Abschnitte vorhanden sind
+* keine impliziten Entscheidungen nötig sind
+* alle Integrationsdetails festgenagelt sind
+* ein Code-Bot **ohne Rückfrage** implementieren kann
+
+---
+
+## 🎯 WARUM DAS FUNKTIONIERT
+
+Mit diesem Template:
+
+* ist Legacy **nicht nötig**, aber wirksam
+* kann ein Code-Bot **nicht phantomten**
+* entstehen keine ABI-, Init- oder Include-Fehler
+* sind Architektur- und Implementierungsebene sauber getrennt
+
+---
+
+Wenn du willst, wende ich **dieses Template exakt** auf
+**GM-MOD-002 (plugin_instance)** an –
+oder wir refactoren **GM-MOD-001** ein letztes Mal exakt nach diesem Schema.
+
+
+
+
+
+Finale Modulliste (IDs + Scope)
+
+
+
+
+7) GM-MOD-006 — Core Process (LOCKED, erst jetzt)
+
+Warum: core ist der Hotspot (Routing, Commit-Boundaries, Live Input sample-genau, Freeze/Latch Regeln, SoT-Control, keine Early Returns). Wenn Engines + Grund-State vorhanden sind, kannst du core einmal sauber bauen, statt später wegen Engine/State-Änderungen nachzubessern.
+
+
+8) GM-MOD-005 — Persistence State API (LOCKED in 2 Stufen)
+
+8a LOCKED: state.h (Persistenz-Vertrag)
+
+SaveAs muss alles sichern: p_*, pending_*+Flags, Engine-States, RNG, Latch, Freeze, Scheduler.
+
+8b LOCKED (final): state.cpp (Format/Versioning/Migration)
+
+erst wenn core + plugin_state Substates final sind, sonst baust du Migration/Serialization zweimal.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+---
+
+# 📐 MASTER-BRIEFING-TEMPLATE
+
+*(verbindlich für alle Module GM-MOD-xxx)*
+
+---
+
+## 0. META / IDENTITÄT (Pflicht)
+
+```text
+MODULE: <GM-MOD-XXX> — <Modulname>
+SCOPE: <exakte Datei oder Dateien>
+STATUS: DRAFT | LOCKED
+```
+
+**Regeln**
+
+* Dieses Modul darf **ausschließlich** innerhalb des angegebenen Scopes wirken
+* Es darf **keine impliziten Abhängigkeiten** geben
+* Alles, was hier nicht erlaubt ist, ist verboten
+
+---
+
+## 1. ARCHITEKTURROLLE (Pflicht)
+
+```text
+ROLLE:
+- <Was ist die Verantwortung dieses Moduls?>
+
+NICHT ROLLE:
+- <Was gehört explizit nicht hierher?>
+```
+
+**Beispiel**
+
+```text
+ROLLE:
+- CLAP Entry, Factory, Descriptor
+
+NICHT ROLLE:
+- Plugin Lifecycle
+- Extensions
+- Runtime-Logik
+```
+
+---
+
+## 2. ZULÄSSIGE INHALTE (Pflicht)
+
+```text
+DARF ENTHALTEN:
+- <konkrete Code-Artefakte>
+
+DARF NICHT ENTHALTEN:
+- <konkrete Code-Artefakte>
+```
+
+➡️ Dieser Block ist **harte Schranke** gegen Legacy-Leakage.
+
+---
+
+## 3. CLAP / BITWIG INTEGRATIONSFAKTEN (Pflicht – neu)
+
+> **Dieser Block verhindert 90 % der bisherigen Fehler.**
+
+```text
+CLAP_INTEGRATION:
+
+EXPORT_DECORATION:
+- <z.B. extern "C" __declspec(dllexport)>
+
+CLAP_VERSION_TOKEN:
+- <z.B. CLAP_VERSION_INIT>
+
+STRUCT_INIT_STYLE:
+- LEGACY_COMPAT | CXX20_DESIGNATED
+
+FACTORY_EXPORT_FORM:
+- clap_entry only | clap_entry + clap_get_factory
+
+PLUGIN_COUNT:
+- <konkrete Zahl>
+
+FACTORY_ID:
+- <z.B. CLAP_PLUGIN_FACTORY_ID>
+```
+
+❗ Ohne diesen Block **muss** ein Bot raten.
+
+---
+
+## 4. INCLUDES (Pflicht, exakt)
+
+```text
+ERLAUBTE INCLUDES (exakt, wörtlich):
+- "<include 1>"
+- "<include 2>"
+
+VERBOTENE INCLUDES:
+- <alles andere>
+```
+
+**Regeln**
+
+* Keine transitive Annahmen
+* Kein platform-spezifischer Include ohne explizite Freigabe
+
+---
+
+## 5. SYMBOLNAMEN-MAP (Pflicht, anti-Phantom)
+
+> **Alle Symbole, die im Code vorkommen, müssen hier stehen.**
+
+```text
+SYMBOL_MAP:
+- <SYMBOL_ID> → <exakter C/C++ Identifier oder "kein Identifier">
+```
+
+**Beispiel**
+
+```text
+SYM_FEATURES_ARRAY        → kFeatures
+SYM_PLUGIN_DESCRIPTOR    → g_desc
+SYM_FACTORY_STRUCT       → g_factory
+SYM_ENTRY_GET_FACTORY    → entry_get_factory
+SYM_CLAP_ENTRY_EXPORT    → clap_entry
+SYM_MAIN_FILE            → (kein Identifier)
+```
+
+❌ Kein freies Benennen
+❌ Kein stilles Umbenennen
+
+---
+
+## 6. KONSTANTEN & STRINGS (Pflicht)
+
+```text
+KONSTANTEN:
+- <NAME> = <WERT>
+```
+
+**Beispiel**
+
+```text
+PLUGIN_ID          = "com.thombarath.genmachine"
+PLUGIN_NAME        = "GenMachine"
+PLUGIN_VENDOR      = "Thom (local)"
+PLUGIN_VERSION     = "0.4"
+PLUGIN_DESCRIPTION = "GenMachine: generative MIDI instrument (Arp/Random test)."
+PLUGIN_URL         = ""
+```
+
+**Regeln**
+
+* Leerstring (`""`) ist eine **bewusste Entscheidung**
+* Keine Defaults
+* Keine impliziten Werte
+
+---
+
+## 7. FEATURE / CAPABILITY SETS (falls relevant)
+
+```text
+FEATURES:
+- CLAP_PLUGIN_FEATURE_INSTRUMENT
+- CLAP_PLUGIN_FEATURE_NOTE_EFFECT
+- CLAP_PLUGIN_FEATURE_UTILITY
+```
+
+➡️ Reihenfolge & Vollständigkeit zählen.
+
+---
+
+## 8. EDGE / GUARD-REGELN (Pflicht, deterministisch)
+
+```text
+EDGE_RULES:
+- WENN <konkrete Bedingung> → DANN <konkrete Aktion>
+```
+
+**Beispiel**
+
+```text
+WENN factory_id == nullptr → return nullptr
+WENN index >= PLUGIN_COUNT → return nullptr
+WENN !clap_version_is_compatible(host->clap_version) → return nullptr
+```
+
+❌ Keine Wörter wie „invalid“, „fehlerhaft“, „unerlaubt“
+❌ Jede Regel muss 1:1 implementierbar sein
+
+---
+
+## 9. CROSS-MODULE CALLS (falls zutreffend)
+
+```text
+CROSS_CALLS:
+- Ziel: <Datei>
+  Signatur: <exakte Funktionssignatur>
+  Richtung: call-only | call+ownership
+```
+
+❌ Keine Implementierung hier
+❌ Keine Annahmen über Parameter
+
+---
+
+## 10. LEGACY-BEZUG (intern, optional)
+
+```text
+LEGACY_ROLE:
+- Legacy wurde als Referenz für Integrationsdetails genutzt
+- Legacy ist kein Input für Implementierung
+- Keine Codeübernahme
+```
+
+➡️ Dient **nur** zur Begründung von Entscheidungen.
+
+---
+
+## 11. AUSSCHLUSSLISTE (Pflicht)
+
+```text
+EXPLIZIT AUSGESCHLOSSEN:
+- <Extensions>
+- <Lifecycle>
+- <Runtime>
+- <Debug>
+```
+
+➡️ Dieser Block schützt vor „aus Versehen reinrutschen“.
+
+---
+
+## 12. CODE-BOT-KONTRAKT (Pflicht)
+
+```text
+CODE-BOT-REGELN:
+- Implementiere ausschließlich dieses Briefing
+- Triff keine Annahmen
+- Ergänze nichts
+- Wenn Information fehlt → STOP, kein Code
+- Output: nur Code, nur Scope-Datei
+```
+
+---
+
+## 13. LOCK-KRITERIEN
+
+Ein Modul gilt als **LOCKED**, wenn:
+
+* alle 13 Abschnitte vorhanden sind
+* keine impliziten Entscheidungen nötig sind
+* alle Integrationsdetails festgenagelt sind
+* ein Code-Bot **ohne Rückfrage** implementieren kann
+
+
+14, „alle Strings müssen über benannte Konstanten laufen“).
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+---
+
+## Briefing-Ergänzung: Rollenverteilung Core vs. param_processing
+
+### GM-MOD-006 — Core Process (LOCKED) bleibt der Orchestrator
+
+**`core_process.*`** ist weiterhin der **Hotspot** und verantwortet ausschließlich:
+
+1. **Pipeline-Orchestrierung (Reihenfolge ist deterministisch)**
+
+* Host Timing/Transport einlesen (Host ist Timing Authority)
+* Live Input sample-genau verarbeiten (ohne Quantisierung)
+* Commit-Boundaries prüfen und auslösen (pending→active)
+* Engine Routing wählen (StepMode override SeqMode)
+* Engine-Step ausführen (nur Note-On Requests sammeln)
+* SoT verarbeiten (Note-Off Scheduling ausschließlich dort)
+* Output Events an Host
+
+2. **Systemregeln durchsetzen**
+
+* „Keine Early Returns“ in der Core-Pipeline
+* Freeze-Regeln auf Systemebene (z. B. Freeze=PARAMS blockiert Parameteränderungen inkl. pending)
+* Latch/Freeze/Reset Trigger auf der richtigen Ebene weiterreichen (Core steuert, **wann**, nicht **wie** im Detail)
+
+3. **Keine musikalische Parameter-Semantik implementieren**
+   Core implementiert **nicht** die mathematische Bedeutung von:
+
+* Scale / Chord / Octave / Voicing / Note-Selection / Density-Transforms
+  sondern ruft dafür eine Semantik-Schicht auf.
+
+> Core kennt Parameter nur als: `GMParamId + normalized value + pending/active + commit timing`.
+
+---
+
+## GM-MOD-00X — param_processing (NEU, internal) — Parameter-Semantik-Schicht
+
+**`param_processing.cpp`** ist ein **internes Runtime-Modul**, das vom Core verwendet wird.
+
+### Zweck
+
+Implementiert die **mathematische Semantik** der Parameter, d. h. „was passiert, wenn ein Regler auf Variante X steht“.
+
+Beispiele (nur Kategorien, nicht neue Inhalte):
+
+* Scale: Root/Pattern/Mapping-Regeln
+* Chord: chord_keys Erzeugung aus Root + ChordType
+* Octave: Pitch-Transform
+* Note-Selection / Voicing / Musicality: definierte Transformationsschritte
+* (später) Par1..Par24 Semantik
+
+### Output-Vertrag
+
+`param_processing.cpp` liefert dem Core **fertige, deterministische Ableitungen**, z. B.:
+
+* einen **NoteContext** (source_key + chord_keys + count)
+* ggf. weitere „berechnete Hilfswerte“ (nur wenn belegt/erforderlich)
+
+### Grenzen (sehr wichtig)
+
+`param_processing.cpp` darf **nicht**:
+
+* CLAP/Host direkt ansprechen
+* Commit auslösen oder pending/active verwalten
+* Note-Offs senden oder SoT verwalten
+* Engine-State schreiben
+
+Es ist **Pure Logic**: Input → Output.
+
+---
+
+## Wie beide zusammenarbeiten (konkret)
+
+1. Core nimmt Parameteränderungen entgegen → schreibt `pending_*` (oder Host-Buffer)
+2. An Commit-Boundary: Core aktiviert `p_*` aus `pending_*`
+3. **Danach** ruft Core `param_processing` auf:
+
+   * berechnet aus `p_*` + Note-Inputs einen „Musical Context“
+4. Core ruft Engine-Step auf und übergibt:
+
+   * Timing
+   * NoteContext
+5. Engine generiert Note-On Requests
+6. Core/SoT übernimmt Requests und erzeugt Note-Off Scheduling
+
+---
+
+## Warum diese Trennung (Backup-Argumentation)
+
+* verhindert Legacy-Problem „Core wird unendlich“
+* hält `params.*` weiterhin meta-only
+* erlaubt, neue Parameter (Par1..Par24) zu ergänzen, ohne Core-Orchestrierung zu verändern
+* Core bleibt deterministisch, Semantik bleibt kapselbar
+
+---
+
+## Minimaler Datei-Plan (kompakt)
+
+Wenn du es nicht splitten willst:
+
+* `core_process.h/.cpp` (Orchestrator + Commit + Routing + LiveInput)
+* `param_processing.cpp` (Semantik)
+* SoT **optional** separat erst, wenn’s groß wird
+
+---
+
+### Hinweis zu den Dateien
+
+Deine früheren Uploads **Briefing.txt** und **datei_export.txt** sind bei mir inzwischen **abgelaufen**. Wenn du willst, dass ich diese Backup-Definition exakt mit deinen bestehenden Briefing-IDs/Abschnitten verankere (z. B. GM-MOD-006, GM-SYS-006/007/008, GM-COM-00X) und dabei wörtlich korrekt bleibe, lade die beiden bitte nochmal hoch. `core_process.cpp` habe ich aktuell.
